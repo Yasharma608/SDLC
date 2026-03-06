@@ -1,15 +1,17 @@
 import json
 
-from langchain_google_genai import ChatGoogleGenerativeAI
-from langchain_core.messages import HumanMessage
+import anthropic
 from loguru import logger
 
 from config.settings import settings
 from src.state.sdlc_state import SDLCState, ValidationResult
 
-_VALIDATION_PROMPT = """You are a senior Business Analyst reviewing a User Story before development begins.
+_SYSTEM_PROMPT = (
+    "You are a senior Business Analyst reviewing a User Story before development begins. "
+    "Respond with ONLY valid JSON — no explanation, no markdown fences."
+)
 
-Evaluate the following User Story for completeness. A complete story must have:
+_VALIDATION_PROMPT = """Evaluate the following User Story for completeness. A complete story must have:
 1. A clear, specific description of what needs to be built
 2. Defined acceptance criteria (how we know it's done)
 3. A bounded, implementable scope (not too vague or too large)
@@ -27,17 +29,9 @@ Respond with ONLY valid JSON in this exact format:
 }}"""
 
 
-def _llm() -> ChatGoogleGenerativeAI:
-    return ChatGoogleGenerativeAI(
-        model=settings.gemini_model,
-        google_api_key=settings.gemini_api_key,
-        temperature=0,
-    )
-
-
 async def validate_story_node(state: SDLCState) -> SDLCState:
     """
-    Node 2 — Use Gemini to validate the current story for completeness.
+    Node 2 — Use Claude to validate the current story for completeness.
     Sets state['validation_result'] with valid/reason/missing fields.
     """
     story = state["current_story"]
@@ -58,11 +52,16 @@ async def validate_story_node(state: SDLCState) -> SDLCState:
     )
 
     try:
-        llm = _llm()
-        response = await llm.ainvoke([HumanMessage(content=prompt)])
-        raw = response.content.strip()
+        client = anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key)
+        response = await client.messages.create(
+            model=settings.claude_model,
+            max_tokens=512,
+            system=_SYSTEM_PROMPT,
+            messages=[{"role": "user", "content": prompt}],
+        )
+        raw = response.content[0].text.strip()
 
-        # Strip markdown code fences if Gemini wraps the JSON
+        # Strip markdown fences if present
         if raw.startswith("```"):
             raw = raw.split("```")[1]
             if raw.startswith("json"):
@@ -76,14 +75,12 @@ async def validate_story_node(state: SDLCState) -> SDLCState:
             missing=list(parsed.get("missing", [])),
         )
 
-        logger.info(
-            f"[validate_story] Story {story['id']} valid={result['valid']} — {result['reason']}"
-        )
+        logger.info(f"[validate_story] Story {story['id']} valid={result['valid']} — {result['reason']}")
         return {**state, "validation_result": result, "error": ""}
 
     except json.JSONDecodeError as e:
-        logger.error(f"[validate_story] Failed to parse LLM response: {e}\nRaw: {raw}")
-        result = ValidationResult(valid=False, reason="LLM returned unparseable response", missing=[])
+        logger.error(f"[validate_story] Failed to parse Claude response: {e}\nRaw: {raw}")
+        result = ValidationResult(valid=False, reason="Claude returned unparseable response", missing=[])
         return {**state, "validation_result": result, "error": str(e)}
 
     except Exception as e:

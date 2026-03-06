@@ -7,10 +7,10 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
-from src.graph import compile_graph
+from src.pipeline import run_pipeline
 from src.state.sdlc_state import initial_state
 
-app = typer.Typer(name="sdlc", help="Automated SDLC Pipeline — LangGraph + Gemini")
+app = typer.Typer(name="sdlc", help="Automated SDLC Pipeline — Claude")
 console = Console()
 
 
@@ -31,15 +31,71 @@ def _configure_logging(log_level: str) -> None:
     )
 
 
+def _print_story_results(final_state: dict) -> None:
+    """Print a per-story Rich summary table after a multi-story pipeline run."""
+    console.print()
+    story_results = final_state.get("story_results") or []
+
+    table = Table(
+        title=f"SDLC Pipeline Summary — Epic {final_state.get('epic_id', '-')}",
+        show_header=True,
+        header_style="bold cyan",
+    )
+    table.add_column("Story", style="bold")
+    table.add_column("Title")
+    table.add_column("Outcome")
+    table.add_column("Tests", justify="right")
+    table.add_column("Commit")
+
+    all_done = bool(story_results)
+    for r in story_results:
+        outcome = r.get("outcome", "-")
+        if outcome == "done":
+            outcome_display = "[green]Done[/green]"
+            tests = f"{r.get('passed', 0)}/{r.get('passed', 0) + r.get('failed', 0)}"
+            commit = r.get("commit_sha", "-")[:7] or "-"
+        elif outcome == "skipped":
+            outcome_display = f"[yellow]Skipped[/yellow] — {r.get('reason', '')}"
+            tests = "-"
+            commit = "-"
+            all_done = False
+        elif outcome == "dry-run":
+            outcome_display = "[cyan]Dry-run[/cyan]"
+            tests = "-"
+            commit = "-"
+        elif outcome == "error":
+            outcome_display = f"[red]Error[/red] — {r.get('error', '')}"
+            tests = "-"
+            commit = "-"
+            all_done = False
+        else:
+            outcome_display = outcome
+            tests = "-"
+            commit = "-"
+
+        table.add_row(r.get("id", "-"), r.get("title", "-"), outcome_display, tests, commit)
+
+    if not story_results:
+        table.add_row("-", "-", "[yellow]No stories processed[/yellow]", "-", "-")
+        all_done = False
+
+    console.print(table)
+
+    if all_done:
+        console.print(Panel("[green]All stories completed successfully.[/green]", title="Success", border_style="green"))
+    else:
+        console.print(Panel("[yellow]Pipeline finished — some stories were skipped or errored.[/yellow]", title="Incomplete", border_style="yellow"))
+
+
 def _print_summary(final_state: dict) -> None:
-    """Print a Rich summary table of the pipeline run."""
+    """Print a single-story Rich summary table (used by the validate command)."""
     console.print()
 
     story = final_state.get("current_story") or {}
     test_results = final_state.get("test_results") or {}
     validation = final_state.get("validation_result") or {}
 
-    table = Table(title="SDLC Pipeline Summary", show_header=True, header_style="bold cyan")
+    table = Table(title="SDLC Validation Summary", show_header=True, header_style="bold cyan")
     table.add_column("Field", style="bold")
     table.add_column("Value")
 
@@ -60,14 +116,14 @@ def _print_summary(final_state: dict) -> None:
             f"[red]Pipeline ended with error:[/red]\n{final_state['error']}",
             title="Error", border_style="red"
         ))
-    elif final_state.get("jira_status") == "Done":
+    elif validation.get("valid"):
         console.print(Panel(
-            "[green]Pipeline completed successfully.[/green]",
+            "[green]Story validation passed.[/green]",
             title="Success", border_style="green"
         ))
     else:
         console.print(Panel(
-            "[yellow]Pipeline ended without completing all steps.[/yellow]",
+            "[yellow]Story validation failed.[/yellow]",
             title="Incomplete", border_style="yellow"
         ))
 
@@ -81,8 +137,8 @@ def run(
     """
     Run the full Automated SDLC pipeline for a JIRA Epic.
 
-    Fetches stories, validates them, generates code, runs tests,
-    commits to Git, and closes the JIRA ticket.
+    Fetches all pending stories, validates them, generates code, runs tests,
+    commits to Git, and closes each JIRA ticket.
     """
     _configure_logging(log_level)
 
@@ -96,21 +152,23 @@ def run(
         console.print("[yellow]Dry-run mode: pipeline will stop after validation.[/yellow]")
 
     try:
-        graph = compile_graph()
         state = initial_state(epic_id=epic)
-
         logger.info(f"Starting pipeline for epic {epic}")
-        final_state = asyncio.run(graph.ainvoke(state))
+        final_state = asyncio.run(run_pipeline(state, dry_run=dry_run))
 
-        _print_summary(final_state)
+        _print_story_results(final_state)
 
-        # Exit with non-zero code if pipeline did not complete successfully
-        if final_state.get("error") or final_state.get("jira_status") != "Done":
+        # Exit non-zero if any story errored or if there was a fetch-level error
+        story_results = final_state.get("story_results") or []
+        has_error = final_state.get("error") or any(r.get("outcome") == "error" for r in story_results)
+        if has_error:
             raise typer.Exit(code=1)
 
     except KeyboardInterrupt:
         console.print("\n[yellow]Pipeline interrupted by user.[/yellow]")
         raise typer.Exit(code=130)
+    except typer.Exit:
+        raise
     except Exception as e:
         logger.exception(f"Unhandled error: {e}")
         console.print(f"[red]Fatal error:[/red] {e}")
@@ -150,6 +208,50 @@ def validate(
 
     validation = final_state.get("validation_result") or {}
     if not validation.get("valid"):
+        raise typer.Exit(code=1)
+
+
+@app.command("create-story")
+def create_story_cmd(
+    epic: str = typer.Option(..., "--epic", "-e", help="JIRA Epic ID to link the story to"),
+    project: str = typer.Option(..., "--project", "-p", help="JIRA project key (e.g. PROJ)"),
+    title: str = typer.Option(..., "--title", "-t", help="Story summary/title"),
+    description: str = typer.Option(..., "--description", "-d", help="Story description"),
+    criteria: str = typer.Option("", "--criteria", "-c", help="Acceptance criteria"),
+    log_level: str = typer.Option("INFO", "--log-level", "-l", help="Logging level"),
+):
+    """
+    Create a new User Story in JIRA linked to an existing Epic.
+    """
+    _configure_logging(log_level)
+
+    from src.tools.jira_tool import create_story
+
+    console.print(Panel(
+        f"[bold cyan]Create JIRA Story[/bold cyan]\n"
+        f"Epic: [yellow]{epic}[/yellow]  |  Project: [yellow]{project}[/yellow]",
+        border_style="cyan"
+    ))
+
+    try:
+        result = create_story(
+            title=title,
+            description=description,
+            criteria=criteria,
+            epic_id=epic,
+            project_key=project,
+        )
+        table = Table(show_header=True, header_style="bold cyan")
+        table.add_column("Field", style="bold")
+        table.add_column("Value")
+        table.add_row("Key", result["key"])
+        table.add_row("Title", result["title"])
+        table.add_row("URL", result["url"])
+        console.print(table)
+        console.print(Panel(f"[green]Story {result['key']} created successfully.[/green]", border_style="green"))
+    except Exception as e:
+        logger.exception(f"create-story failed: {e}")
+        console.print(f"[red]Error:[/red] {e}")
         raise typer.Exit(code=1)
 
 

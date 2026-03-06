@@ -14,9 +14,9 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    # Google Gemini
-    gemini_api_key: str = Field(..., description="Google Gemini API key")
-    gemini_model: str = Field("gemini-2.0-flash", description="Gemini model name")
+    # Anthropic Claude
+    anthropic_api_key: str = Field(..., description="Anthropic API key")
+    claude_model: str = Field("claude-sonnet-4-6", description="Claude model ID")
 
     # JIRA
     jira_url: str = Field(..., description="JIRA instance base URL")

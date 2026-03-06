@@ -6,22 +6,28 @@ from src.agents.validator_agent import validate_story_node
 from src.state.sdlc_state import initial_state
 
 
-def _make_llm_response(valid: bool, reason: str, missing: list[str]) -> MagicMock:
-    """Build a mock LLM response with the given validation payload."""
-    msg = MagicMock()
-    msg.content = json.dumps({"valid": valid, "reason": reason, "missing": missing})
-    return msg
+def _make_claude_response(valid: bool, reason: str, missing: list[str]) -> MagicMock:
+    """Build a mock Anthropic messages.create response with the given validation payload."""
+    payload = json.dumps({"valid": valid, "reason": reason, "missing": missing})
+    block = MagicMock()
+    block.text = payload
+    response = MagicMock()
+    response.content = [block]
+    return response
+
+
+def _patch_anthropic(response: MagicMock):
+    """Return a context manager that patches anthropic.AsyncAnthropic."""
+    mock_client = AsyncMock()
+    mock_client.messages.create = AsyncMock(return_value=response)
+    return patch("anthropic.AsyncAnthropic", return_value=mock_client)
 
 
 @pytest.mark.asyncio
 async def test_valid_story_passes(base_state):
-    mock_response = _make_llm_response(True, "Story is complete", [])
+    response = _make_claude_response(True, "Story is complete", [])
 
-    with patch("src.agents.validator_agent._llm") as mock_llm_factory:
-        mock_llm = AsyncMock()
-        mock_llm.ainvoke.return_value = mock_response
-        mock_llm_factory.return_value = mock_llm
-
+    with _patch_anthropic(response):
         result = await validate_story_node(base_state)
 
     assert result["validation_result"]["valid"] is True
@@ -34,17 +40,13 @@ async def test_incomplete_story_fails(incomplete_story):
     state = initial_state("EPIC-10")
     state["current_story"] = incomplete_story
 
-    mock_response = _make_llm_response(
+    response = _make_claude_response(
         False,
         "Story is missing description and acceptance criteria",
         ["description", "criteria"],
     )
 
-    with patch("src.agents.validator_agent._llm") as mock_llm_factory:
-        mock_llm = AsyncMock()
-        mock_llm.ainvoke.return_value = mock_response
-        mock_llm_factory.return_value = mock_llm
-
+    with _patch_anthropic(response):
         result = await validate_story_node(state)
 
     assert result["validation_result"]["valid"] is False
@@ -55,7 +57,7 @@ async def test_incomplete_story_fails(incomplete_story):
 @pytest.mark.asyncio
 async def test_no_story_in_state_returns_invalid():
     state = initial_state("EPIC-10")
-    # current_story is None
+    # current_story is None — no API call needed
 
     result = await validate_story_node(state)
 
@@ -64,15 +66,13 @@ async def test_no_story_in_state_returns_invalid():
 
 
 @pytest.mark.asyncio
-async def test_llm_returns_malformed_json(base_state):
-    bad_msg = MagicMock()
-    bad_msg.content = "not valid json at all { broken"
+async def test_claude_returns_malformed_json(base_state):
+    block = MagicMock()
+    block.text = "not valid json at all { broken"
+    bad_response = MagicMock()
+    bad_response.content = [block]
 
-    with patch("src.agents.validator_agent._llm") as mock_llm_factory:
-        mock_llm = AsyncMock()
-        mock_llm.ainvoke.return_value = bad_msg
-        mock_llm_factory.return_value = mock_llm
-
+    with _patch_anthropic(bad_response):
         result = await validate_story_node(base_state)
 
     assert result["validation_result"]["valid"] is False
@@ -80,29 +80,26 @@ async def test_llm_returns_malformed_json(base_state):
 
 
 @pytest.mark.asyncio
-async def test_llm_response_with_markdown_fences(base_state):
-    """Gemini sometimes wraps JSON in ```json ... ``` — must be stripped."""
-    fenced_msg = MagicMock()
+async def test_claude_response_with_markdown_fences(base_state):
+    """Claude sometimes wraps JSON in ```json ... ``` — must be stripped."""
     payload = json.dumps({"valid": True, "reason": "All good", "missing": []})
-    fenced_msg.content = f"```json\n{payload}\n```"
+    block = MagicMock()
+    block.text = f"```json\n{payload}\n```"
+    fenced_response = MagicMock()
+    fenced_response.content = [block]
 
-    with patch("src.agents.validator_agent._llm") as mock_llm_factory:
-        mock_llm = AsyncMock()
-        mock_llm.ainvoke.return_value = fenced_msg
-        mock_llm_factory.return_value = mock_llm
-
+    with _patch_anthropic(fenced_response):
         result = await validate_story_node(base_state)
 
     assert result["validation_result"]["valid"] is True
 
 
 @pytest.mark.asyncio
-async def test_llm_exception_handled_gracefully(base_state):
-    with patch("src.agents.validator_agent._llm") as mock_llm_factory:
-        mock_llm = AsyncMock()
-        mock_llm.ainvoke.side_effect = RuntimeError("API timeout")
-        mock_llm_factory.return_value = mock_llm
+async def test_api_exception_handled_gracefully(base_state):
+    mock_client = AsyncMock()
+    mock_client.messages.create = AsyncMock(side_effect=RuntimeError("API timeout"))
 
+    with patch("anthropic.AsyncAnthropic", return_value=mock_client):
         result = await validate_story_node(base_state)
 
     assert result["validation_result"]["valid"] is False

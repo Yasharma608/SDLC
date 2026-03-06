@@ -2,11 +2,12 @@
 
 ## Project Purpose
 Module 4 of a larger platform that automates the full software development lifecycle.
-It connects JIRA (project management) → LangGraph (orchestration) → Gemini (LLM reasoning) → Codebase (file system) → Git (version control) → Database (schema sync) in a single automated pipeline.
+It connects JIRA (project management) → Claude API (validation) → Claude Code SDK (agentic execution) → Codebase (file system) → Git (version control) → Database (schema sync) in a single automated pipeline.
 
 ## Tech Stack
-- **Orchestration**: LangGraph (stateful agentic graph)
-- **LLM**: Google Gemini via `langchain-google-genai`
+- **Orchestration**: Custom async pipeline (`src/pipeline.py`)
+- **LLM — Validation**: Claude API via `anthropic` SDK
+- **LLM — Code Execution**: Claude Code SDK (`claude-code-sdk`)
 - **Project Management**: JIRA via `jira` Python SDK
 - **Version Control**: GitPython
 - **Database Migrations**: SQLAlchemy + Alembic
@@ -20,7 +21,7 @@ It connects JIRA (project management) → LangGraph (orchestration) → Gemini (
 automated-sdlc/
 ├── CLAUDE.md               # This file — Claude Code instructions
 ├── ARCHITECTURE.md         # System design and data flow
-├── AGENTS.md               # LangGraph nodes and agent responsibilities
+├── AGENTS.md               # Pipeline nodes and agent responsibilities
 ├── TASKS.md                # Build progress tracker
 ├── docs/
 │   └── module4.md          # Full Module 4 spec
@@ -28,19 +29,20 @@ automated-sdlc/
 │   └── settings.py         # Pydantic settings (env vars)
 ├── src/
 │   ├── state/
-│   │   └── sdlc_state.py   # LangGraph shared state schema
+│   │   └── sdlc_state.py   # Shared state schema (SDLCState TypedDict)
 │   ├── agents/
-│   │   ├── jira_agent.py   # Fetch epics/stories, update JIRA status
-│   │   ├── validator_agent.py  # Validate story completeness
-│   │   ├── code_agent.py   # Read files, apply code changes
-│   │   ├── test_agent.py   # Run pytest, parse results
-│   │   └── git_agent.py    # Stage, commit, push, map to ticket
+│   │   ├── jira_agent.py       # Fetch epics/stories, update JIRA status
+│   │   ├── validator_agent.py  # Validate story completeness via Claude API
+│   │   ├── code_agent.py       # Implement story via Claude Code SDK sub-agent
+│   │   ├── test_agent.py       # Run pytest, parse results
+│   │   └── git_agent.py        # Stage, commit, push, map to ticket
 │   ├── tools/
-│   │   ├── jira_tool.py    # LangChain @tool wrappers for JIRA
-│   │   ├── git_tool.py     # LangChain @tool wrappers for Git
-│   │   ├── filesystem_tool.py  # LangChain @tool wrappers for file I/O
-│   │   └── db_tool.py      # LangChain @tool wrappers for Alembic/SQLAlchemy
-│   └── graph.py            # LangGraph graph definition and compilation
+│   │   ├── jira_tool.py        # Plain Python functions for JIRA
+│   │   ├── git_tool.py         # Plain Python functions for Git
+│   │   ├── filesystem_tool.py  # Plain Python functions for file I/O
+│   │   └── db_tool.py          # Plain Python functions for Alembic/SQLAlchemy
+│   ├── pipeline.py         # Async pipeline runner (replaces LangGraph)
+│   └── graph.py            # Backward-compat shim wrapping pipeline.py
 ├── main.py                 # Typer CLI entry point
 └── tests/
     ├── test_validator.py
@@ -50,7 +52,8 @@ automated-sdlc/
 
 ## Environment Variables (required in .env)
 ```
-GEMINI_API_KEY=
+ANTHROPIC_API_KEY=sk-ant-...
+CLAUDE_MODEL=claude-sonnet-4-6
 JIRA_URL=https://yourproject.atlassian.net
 JIRA_USER=your@email.com
 JIRA_TOKEN=your_api_token
@@ -60,11 +63,17 @@ DB_URL=postgresql://user:pass@localhost:5432/dbname
 
 ## How to Run
 ```bash
-# Install dependencies
+# Prerequisites — install Claude Code CLI (required by claude-code-sdk)
+npm install -g @anthropic-ai/claude-code
+
+# Install Python dependencies
 pip install -e ".[dev]"
 
 # Run the full SDLC pipeline for an Epic
 sdlc run --epic EPIC-123
+
+# Validate stories only (no code changes)
+sdlc validate --epic EPIC-123
 
 # Run tests
 pytest
@@ -74,22 +83,32 @@ ruff check src/
 ```
 
 ## Key Conventions
-- All LangGraph nodes are async functions: `async def node_name(state: SDLCState) -> SDLCState`
-- Tools are decorated with `@tool` from `langchain_core.tools`
+- All pipeline nodes are async functions: `async def node_name(state: SDLCState) -> SDLCState`
+- Tools are plain Python functions — no decorators, called directly
 - Settings are always loaded via `config/settings.py`, never hardcoded
 - All secrets come from `.env`, never committed
-- Gemini model: `gemini-2.0-flash` (default), configurable via env
+- Claude model: `claude-sonnet-4-6` (default), configurable via `CLAUDE_MODEL` env var
 - Use `loguru` for all logging, not `print`
-- Errors in nodes update `state["error"]` and route to END or retry
+- Errors in nodes update `state["error"]` and cause the pipeline to stop
 
-## Graph Flow Summary
+## Pipeline Flow Summary
 ```
 fetch_stories → validate_story → execute_code → run_tests → sync_git → update_jira → END
                      |                |
-                  (invalid)        (fail)
+                  (invalid)        (fail + retry_count < 2)
                      |                |
                     END           execute_code (retry, max 2)
 ```
+
+## Claude Usage
+- **`validate_story_node`** — uses Claude API directly (`anthropic.AsyncAnthropic`)
+  - Simple prompt → JSON response
+  - Checks story completeness: description, acceptance criteria, scope
+- **`execute_code_node`** — uses Claude Code SDK (`claude_code_sdk.query`)
+  - Spawns a Claude Code sub-agent inside `GIT_REPO_PATH`
+  - Agent has: Read, Write, Edit, Bash, Glob, Grep tools
+  - Autonomously reads existing code, implements the story, runs tests
+  - Pipeline detects changed files via `git status` after the agent finishes
 
 ## Build Status
 See `TASKS.md` for current progress.

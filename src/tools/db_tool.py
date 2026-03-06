@@ -1,7 +1,6 @@
 import subprocess
 from pathlib import Path
 
-from langchain_core.tools import tool
 from loguru import logger
 from sqlalchemy import create_engine, inspect, text
 
@@ -14,8 +13,7 @@ def _engine():
     return create_engine(settings.db_url)
 
 
-@tool
-def get_schema_info(placeholder: str = "") -> dict:
+def get_schema_info() -> dict:
     """Return a summary of all tables and their columns in the current database."""
     try:
         engine = _engine()
@@ -34,7 +32,6 @@ def get_schema_info(placeholder: str = "") -> dict:
         raise
 
 
-@tool
 def run_migration(description: str) -> dict:
     """
     Auto-generate and apply an Alembic migration with the given description.
@@ -46,7 +43,6 @@ def run_migration(description: str) -> dict:
         if not alembic_ini.exists():
             raise FileNotFoundError(f"alembic.ini not found at {repo_path}")
 
-        # Generate migration
         gen = subprocess.run(
             f'alembic revision --autogenerate -m "{description}"',
             shell=True,
@@ -58,7 +54,6 @@ def run_migration(description: str) -> dict:
             raise RuntimeError(f"Migration generation failed:\n{gen.stderr}")
         logger.info(f"Generated migration: {description}")
 
-        # Apply migration
         upgrade = subprocess.run(
             "alembic upgrade head",
             shell=True,
@@ -80,7 +75,6 @@ def run_migration(description: str) -> dict:
         raise
 
 
-@tool
 def execute_sql(sql: str) -> dict:
     """Execute a raw SQL statement and return the result rows (for SELECT) or row count (for DML)."""
     try:

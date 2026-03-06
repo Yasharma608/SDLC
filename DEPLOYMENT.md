@@ -100,9 +100,9 @@ Use Google Secret Manager instead.
 Create a secret for each required credential:
 
 ```bash
-# Gemini API Key
-echo -n "your_gemini_api_key" | \
-  gcloud secrets create GEMINI_API_KEY --data-file=-
+# Anthropic API Key
+echo -n "sk-ant-your_key_here" | \
+  gcloud secrets create ANTHROPIC_API_KEY --data-file=-
 
 # JIRA Token
 echo -n "your_jira_api_token" | \
@@ -140,7 +140,7 @@ gcloud iam service-accounts create sdlc-runner \
 SA_EMAIL=sdlc-runner@$PROJECT_ID.iam.gserviceaccount.com
 
 # Grant access to read all secrets you created
-for SECRET in GEMINI_API_KEY JIRA_TOKEN JIRA_USER JIRA_URL GIT_REPO_PATH; do
+for SECRET in ANTHROPIC_API_KEY JIRA_TOKEN JIRA_USER JIRA_URL GIT_REPO_PATH; do
   gcloud secrets add-iam-policy-binding $SECRET \
     --member="serviceAccount:$SA_EMAIL" \
     --role="roles/secretmanager.secretAccessor"
@@ -160,12 +160,12 @@ gcloud run jobs create $JOB_NAME \
   --cpu=1 \
   --task-timeout=30m \
   --max-retries=0 \
-  --set-secrets="GEMINI_API_KEY=GEMINI_API_KEY:latest" \
+  --set-secrets="ANTHROPIC_API_KEY=ANTHROPIC_API_KEY:latest" \
   --set-secrets="JIRA_TOKEN=JIRA_TOKEN:latest" \
   --set-secrets="JIRA_USER=JIRA_USER:latest" \
   --set-secrets="JIRA_URL=JIRA_URL:latest" \
   --set-secrets="GIT_REPO_PATH=GIT_REPO_PATH:latest" \
-  --set-env-vars="GEMINI_MODEL=gemini-2.0-flash" \
+  --set-env-vars="CLAUDE_MODEL=claude-sonnet-4-6" \
   --set-env-vars="MAX_CODE_RETRIES=2" \
   --set-env-vars="LOG_LEVEL=INFO"
 ```
@@ -277,12 +277,12 @@ jobs:
 
 | Variable | Source in Cloud Run | Required |
 |----------|---------------------|----------|
-| `GEMINI_API_KEY` | Secret Manager | Yes |
+| `ANTHROPIC_API_KEY` | Secret Manager | Yes |
 | `JIRA_URL` | Secret Manager | Yes |
 | `JIRA_USER` | Secret Manager | Yes |
 | `JIRA_TOKEN` | Secret Manager | Yes |
 | `GIT_REPO_PATH` | Secret Manager | Yes |
-| `GEMINI_MODEL` | Env var | No (default: `gemini-2.0-flash`) |
+| `CLAUDE_MODEL` | Env var | No (default: `claude-sonnet-4-6`) |
 | `GIT_BRANCH_PREFIX` | Env var | No (default: `feature/`) |
 | `MAX_CODE_RETRIES` | Env var | No (default: `2`) |
 | `LOG_LEVEL` | Env var | No (default: `INFO`) |

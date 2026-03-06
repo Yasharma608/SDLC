@@ -7,15 +7,14 @@ packages = ["src", "config"]
 
 [project]
 name = "automated-sdlc"
-version = "0.1.0"
-description = "Automated SDLC Module — LangGraph + Gemini"
+version = "0.2.0"
+description = "Automated SDLC Module — Claude + Custom Pipeline"
 requires-python = ">=3.11"
 dependencies = [
-    # LangChain + LangGraph
-    "langgraph>=0.2.0",
-    "langchain>=0.3.0",
-    "langchain-google-genai>=2.0.0",
-    "langchain-core>=0.3.0",
+    # Anthropic Claude API (used for validation)
+    "anthropic>=0.40.0",
+    # Claude Code SDK (used for agentic code execution)
+    "claude-code-sdk>=0.0.10",
 
     # Config
     "pydantic>=2.0.0",
@@ -47,6 +46,9 @@ dependencies = [
 
 [project.scripts]
 sdlc = "main:app"
+
+[tool.sdlc]
+llm = "claude-sonnet-4-6"
 
 [project.optional-dependencies]
 dev = [

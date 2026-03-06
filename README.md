@@ -9,9 +9,9 @@ JIRA Epic → Stories → Validate → Generate Code → Run Tests → Git Push 
 ```
 
 1. **Fetch** — Pulls pending User Stories from a JIRA Epic
-2. **Validate** — Gemini LLM checks each story for completeness (description, acceptance criteria, scope)
-3. **Execute** — Gemini reads existing project files and applies the minimum required code changes
-4. **Test** — Runs pytest; retries code generation up to 2 times if tests fail
+2. **Validate** — Claude API checks each story for completeness (description, acceptance criteria, scope)
+3. **Execute** — Claude Code SDK sub-agent reads existing project files and applies the required code changes
+4. **Test** — Runs pytest; retries code execution up to 2 times if tests fail
 5. **Sync** — Stages, commits, and pushes changes to a feature branch (commit linked to ticket ID)
 6. **Close** — Transitions the JIRA ticket to Done and adds a summary comment
 
@@ -19,8 +19,9 @@ JIRA Epic → Stories → Validate → Generate Code → Run Tests → Git Push 
 
 | Layer | Technology |
 |-------|-----------|
-| Orchestration | LangGraph |
-| LLM | Google Gemini (`gemini-2.0-flash`) |
+| Orchestration | Custom async pipeline (`src/pipeline.py`) |
+| LLM — Validation | Claude API (`anthropic` SDK) |
+| LLM — Code Execution | Claude Code SDK (`claude-code-sdk`) |
 | Project Management | JIRA REST API |
 | Version Control | GitPython |
 | Database Migrations | SQLAlchemy + Alembic |
@@ -61,29 +62,37 @@ cd automated-sdlc
 
 ---
 
-### Step 3 — Install dependencies
+### Step 3 — Install Claude Code CLI
+
+The code execution agent requires the Claude Code CLI:
+
+```bash
+npm install -g @anthropic-ai/claude-code
+```
+
+### Step 4 — Install Python dependencies
 
 ```bash
 pip install -e ".[dev]"
 ```
 
-This installs the project in editable mode along with all runtime and dev dependencies (LangGraph, Gemini, JIRA, GitPython, pytest, etc).
+This installs the project in editable mode along with all runtime and dev dependencies (anthropic, claude-code-sdk, JIRA, GitPython, pytest, etc).
 
 Verify the install:
 ```bash
-python -c "import langgraph, jira, git, langchain_google_genai; print('All dependencies OK')"
+python -c "import anthropic, jira, git; print('All dependencies OK')"
 ```
 
 ---
 
-### Step 4 — Get your API credentials
+### Step 5 — Get your API credentials
 
 You need three things before running:
 
-**A. Google Gemini API Key**
-1. Go to [https://aistudio.google.com/app/apikey](https://aistudio.google.com/app/apikey)
-2. Click "Create API Key"
-3. Copy the key
+**A. Anthropic API Key**
+1. Go to [https://console.anthropic.com/](https://console.anthropic.com/)
+2. Navigate to API Keys and click "Create Key"
+3. Copy the key (starts with `sk-ant-`)
 
 **B. JIRA API Token**
 1. Go to your Atlassian account: [https://id.atlassian.com/manage-profile/security/api-tokens](https://id.atlassian.com/manage-profile/security/api-tokens)
@@ -99,7 +108,7 @@ You need three things before running:
 
 ---
 
-### Step 5 — Create your .env file
+### Step 6 — Create your .env file
 
 ```bash
 cp .env.example .env
@@ -108,9 +117,9 @@ cp .env.example .env
 Open `.env` and fill in your values:
 
 ```env
-# Google Gemini
-GEMINI_API_KEY=AIzaSyXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
-GEMINI_MODEL=gemini-2.0-flash
+# Anthropic Claude
+ANTHROPIC_API_KEY=sk-ant-XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
+CLAUDE_MODEL=claude-sonnet-4-6
 
 # JIRA
 JIRA_URL=https://yourcompany.atlassian.net
@@ -136,7 +145,7 @@ python -c "from config.settings import settings; print('JIRA URL:', settings.jir
 
 ---
 
-### Step 6 — Run the tests
+### Step 7 — Run the tests
 
 Confirm everything is wired up correctly before running against real services:
 
@@ -151,13 +160,13 @@ Expected output:
 
 ---
 
-### Step 7 — Run the pipeline
+### Step 8 — Run the pipeline
 
 **Validate stories first (safe — no code changes)**
 ```bash
 sdlc validate --epic EPIC-123
 ```
-This fetches stories from JIRA and uses Gemini to check if they are complete enough to execute. No files are written, no git changes are made.
+This fetches stories from JIRA and uses Claude API to check if they are complete enough to execute. No files are written, no git changes are made.
 
 **Run the full pipeline**
 ```bash
@@ -166,7 +175,7 @@ sdlc run --epic EPIC-123
 
 This will:
 1. Fetch all pending User Stories under `EPIC-123` from JIRA
-2. Validate the first story with Gemini
+2. Validate the first story with Claude API
 3. Read your target repo and generate the required code changes
 4. Run pytest — retrying up to 2 times if tests fail
 5. Commit and push the changes to a feature branch
@@ -179,7 +188,7 @@ sdlc run --epic EPIC-123 --log-level DEBUG
 
 ---
 
-### Step 8 — Check the output
+### Step 9 — Check the output
 
 After a successful run you will see a Rich summary table:
 
@@ -245,10 +254,10 @@ which python
 python --version  # must be 3.11+
 ```
 
-**`gemini-2.0-flash` model error**
+**`claude-sonnet-4-6` model error**
 Change the model in `.env`:
 ```env
-GEMINI_MODEL=gemini-1.5-flash
+CLAUDE_MODEL=claude-haiku-4-5-20251001
 ```
 
 ## Project Structure
@@ -259,19 +268,20 @@ automated-sdlc/
 │   └── settings.py         # Pydantic settings (loaded from .env)
 ├── src/
 │   ├── state/
-│   │   └── sdlc_state.py   # Shared LangGraph state schema
+│   │   └── sdlc_state.py   # Shared pipeline state schema (SDLCState)
 │   ├── tools/
-│   │   ├── jira_tool.py    # JIRA API wrappers (@tool)
-│   │   ├── git_tool.py     # Git wrappers (@tool)
-│   │   ├── filesystem_tool.py  # File I/O wrappers (@tool)
-│   │   └── db_tool.py      # Alembic/SQLAlchemy wrappers (@tool)
+│   │   ├── jira_tool.py    # JIRA API functions
+│   │   ├── git_tool.py     # Git functions
+│   │   ├── filesystem_tool.py  # File I/O functions
+│   │   └── db_tool.py      # Alembic/SQLAlchemy functions
 │   ├── agents/
 │   │   ├── jira_agent.py   # fetch_stories + update_jira nodes
-│   │   ├── validator_agent.py  # validate_story node (Gemini)
-│   │   ├── code_agent.py   # execute_code node (Gemini)
+│   │   ├── validator_agent.py  # validate_story node (Claude API)
+│   │   ├── code_agent.py   # execute_code node (Claude Code SDK)
 │   │   ├── test_agent.py   # run_tests node
 │   │   └── git_agent.py    # sync_git node
-│   └── graph.py            # LangGraph graph assembly
+│   ├── pipeline.py         # Async pipeline runner (main orchestrator)
+│   └── graph.py            # Backward-compat shim
 ├── main.py                 # CLI entry point
 └── tests/                  # pytest test suite
 ```

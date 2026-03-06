@@ -1,5 +1,5 @@
 import pytest
-from unittest.mock import MagicMock, patch, PropertyMock
+from unittest.mock import MagicMock, patch
 
 
 def _mock_repo():
@@ -13,7 +13,7 @@ def test_get_current_branch_returns_active_branch():
 
     repo = _mock_repo()
     with patch("src.tools.git_tool._repo", return_value=repo):
-        result = get_current_branch.invoke({"placeholder": ""})
+        result = get_current_branch()
 
     assert result == "main"
 
@@ -26,7 +26,7 @@ def test_create_branch_creates_and_checks_out():
     repo.create_head.return_value = new_head
 
     with patch("src.tools.git_tool._repo", return_value=repo):
-        result = create_branch.invoke({"branch_name": "PROJ-42-add-login"})
+        result = create_branch("PROJ-42-add-login")
 
     repo.create_head.assert_called_once()
     new_head.checkout.assert_called_once()
@@ -40,7 +40,7 @@ def test_stage_files_calls_index_add():
     files = ["src/auth/login.py", "tests/test_login.py"]
 
     with patch("src.tools.git_tool._repo", return_value=repo):
-        result = stage_files.invoke({"file_paths": files})
+        result = stage_files(files)
 
     repo.index.add.assert_called_once_with(files)
     assert result["staged"] == files
@@ -55,7 +55,7 @@ def test_create_commit_returns_sha():
     repo.index.commit.return_value = commit
 
     with patch("src.tools.git_tool._repo", return_value=repo):
-        result = create_commit.invoke({"message": "[PROJ-42] Add login endpoint"})
+        result = create_commit("[PROJ-42] Add login endpoint")
 
     assert result["sha"] == commit.hexsha
     assert result["message"] == "[PROJ-42] Add login endpoint"
@@ -71,7 +71,7 @@ def test_push_branch_calls_origin_push():
     repo.remote.return_value = origin
 
     with patch("src.tools.git_tool._repo", return_value=repo):
-        result = push_branch.invoke({"branch_name": "feature/proj-42-add-login"})
+        result = push_branch("feature/proj-42-add-login")
 
     repo.remote.assert_called_once_with("origin")
     origin.push.assert_called_once_with(
@@ -88,7 +88,7 @@ def test_stage_files_propagates_exception():
 
     with patch("src.tools.git_tool._repo", return_value=repo):
         with pytest.raises(OSError, match="permission denied"):
-            stage_files.invoke({"file_paths": ["src/foo.py"]})
+            stage_files(["src/foo.py"])
 
 
 def test_list_repo_files_returns_file_paths():
@@ -110,7 +110,7 @@ def test_list_repo_files_returns_file_paths():
     repo.tree.return_value.traverse.return_value = [blob1, blob2, tree_node]
 
     with patch("src.tools.git_tool._repo", return_value=repo):
-        result = list_repo_files.invoke({"subpath": ""})
+        result = list_repo_files("")
 
     assert "src/main.py" in result
     assert "tests/test_main.py" in result

@@ -55,6 +55,9 @@ class SDLCState(TypedDict):
     # Internal metadata
     metadata: dict[str, Any]            # Catch-all for node-specific extras
 
+    # Multi-story results (populated after pipeline loop completes)
+    story_results: list[dict]           # Per-story outcome summary
+
 
 def initial_state(epic_id: str) -> SDLCState:
     """Return a blank SDLCState for a given Epic ID."""
@@ -71,4 +74,5 @@ def initial_state(epic_id: str) -> SDLCState:
         jira_status="",
         error="",
         metadata={},
+        story_results=[],
     )

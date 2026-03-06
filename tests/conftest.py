@@ -2,7 +2,7 @@ import os
 import pytest
 
 # Set dummy env vars before any module imports settings
-os.environ.setdefault("GEMINI_API_KEY", "test-key")
+os.environ.setdefault("ANTHROPIC_API_KEY", "test-key")
 os.environ.setdefault("JIRA_URL", "https://test.atlassian.net")
 os.environ.setdefault("JIRA_USER", "test@test.com")
 os.environ.setdefault("JIRA_TOKEN", "test-token")

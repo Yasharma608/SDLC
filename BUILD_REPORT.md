@@ -10,7 +10,7 @@ tokens consumed, tools used, files created, errors encountered, and decisions ma
 | Field | Value |
 |-------|-------|
 | Project | Automated SDLC — Module 4 |
-| Built with | Claude Code (claude-opus-4-6) |
+| Built with | Claude Code (claude-sonnet-4-6) |
 | Build mode | Interactive — human directs phases, Claude Code implements |
 | Total build sessions | 1 continuous session |
 | Build date | March 2026 |
@@ -39,13 +39,13 @@ context overhead.
 | **Estimated total output tokens** | **~46,000** |
 | **Estimated grand total** | **~141,000 tokens** |
 
-### Token cost reference (claude-opus-4-6 pricing)
+### Token cost reference (claude-sonnet-4-6 pricing)
 
 | Token type | Rate | Estimated cost |
 |------------|------|---------------|
-| Input tokens (~95K) | $15 / 1M | ~$1.425 |
-| Output tokens (~46K) | $75 / 1M | ~$3.450 |
-| **Total estimated cost** | | **~$4.875** |
+| Input tokens (~95K) | $3 / 1M | ~$0.285 |
+| Output tokens (~46K) | $15 / 1M | ~$0.690 |
+| **Total estimated cost** | | **~$0.975** |
 
 > Note: These are conservative estimates. Actual usage depends on exact
 > context window contents per turn. The full project including all docs,
@@ -57,8 +57,8 @@ context overhead.
 
 | Field | Value |
 |-------|-------|
-| Model ID | claude-opus-4-6 |
-| Model family | Claude Opus 4.6 |
+| Model ID | claude-sonnet-4-6 |
+| Model family | Claude Sonnet 4.6 |
 | Context window | 200,000 tokens |
 | Knowledge cutoff | August 2025 |
 | Max output per turn | ~8,192 tokens (code generation) |
@@ -91,7 +91,7 @@ of which tools were used, how many times, and why.
 | Phase 2 — State + Settings | Write × 2, Bash × 3 | settings.py, sdlc_state.py, Python version check, import verify |
 | Phase 3 — Tools | Write × 4, Bash × 2 | 4 tool files, pip install, import check |
 | Phase 4 — Agents | Write × 5, Bash × 1 | 5 agent files, import check |
-| Phase 5 — Graph | Write × 1, Bash × 1 | graph.py, compile + node listing verify |
+| Phase 5 — Pipeline | Write × 2, Bash × 1 | pipeline.py + graph.py shim, verify |
 | Phase 6 — CLI | Write × 1, Edit × 1, Bash × 2 | main.py, settings lazy fix, --help verify |
 | Phase 7+8 — Tests | Write × 6, Bash × 2 | 5 test files + conftest, full pytest run |
 | Deployment | Write × 3 | Dockerfile, .dockerignore, DEPLOYMENT.md |
@@ -102,59 +102,60 @@ of which tools were used, how many times, and why.
 
 ## Files Created
 
-### Python Source — 19 files, 2,055 lines
+### Python Source — 20 files
 
-| File | Lines | Role |
-|------|-------|------|
-| `config/settings.py` | 50 | Pydantic settings with lazy loader |
-| `src/state/sdlc_state.py` | 74 | SDLCState TypedDict + initial_state() |
-| `src/tools/jira_tool.py` | 86 | 4 JIRA @tool functions |
-| `src/tools/git_tool.py` | 96 | 6 Git @tool functions |
-| `src/tools/filesystem_tool.py` | 93 | 5 filesystem @tool functions |
-| `src/tools/db_tool.py` | 100 | 3 DB/Alembic @tool functions |
-| `src/agents/jira_agent.py` | 87 | fetch_stories_node + update_jira_node |
-| `src/agents/validator_agent.py` | 92 | validate_story_node (Gemini LLM) |
-| `src/agents/code_agent.py` | 159 | execute_code_node (Gemini LLM) |
-| `src/agents/test_agent.py` | 80 | run_tests_node (pytest runner) |
-| `src/agents/git_agent.py` | 81 | sync_git_node |
-| `src/graph.py` | 93 | LangGraph assembly + 3 routers |
-| `main.py` | 157 | Typer CLI (run + validate commands) |
-| `tests/conftest.py` | 42 | Shared fixtures + env setup |
-| `tests/test_validator.py` | 109 | 6 validator agent tests |
-| `tests/test_jira_tool.py` | 110 | 7 JIRA tool tests |
-| `tests/test_git_tool.py` | 117 | 7 Git tool tests |
-| `tests/test_code_agent.py` | 146 | 5 code agent tests |
-| `tests/test_graph.py` | 283 | 15 graph integration tests |
-| `config/__init__.py` | 0 | Package marker |
-| `src/__init__.py` | 0 | Package marker |
-| `src/state/__init__.py` | 0 | Package marker |
-| `src/agents/__init__.py` | 0 | Package marker |
-| `src/tools/__init__.py` | 0 | Package marker |
-| `tests/__init__.py` | 0 | Package marker |
+| File | Role |
+|------|------|
+| `config/settings.py` | Pydantic settings with lazy loader |
+| `src/state/sdlc_state.py` | SDLCState TypedDict + initial_state() |
+| `src/tools/jira_tool.py` | 4 JIRA functions |
+| `src/tools/git_tool.py` | 6 Git functions |
+| `src/tools/filesystem_tool.py` | 5 filesystem functions |
+| `src/tools/db_tool.py` | 3 DB/Alembic functions |
+| `src/agents/jira_agent.py` | fetch_stories_node + update_jira_node |
+| `src/agents/validator_agent.py` | validate_story_node (Claude API) |
+| `src/agents/code_agent.py` | execute_code_node (Claude Code SDK) |
+| `src/agents/test_agent.py` | run_tests_node (pytest runner) |
+| `src/agents/git_agent.py` | sync_git_node |
+| `src/pipeline.py` | Async pipeline runner — main orchestrator |
+| `src/graph.py` | Backward-compat shim wrapping pipeline.py |
+| `main.py` | Typer CLI (run + validate commands) |
+| `tests/conftest.py` | Shared fixtures + env setup |
+| `tests/test_validator.py` | 6 validator agent tests |
+| `tests/test_jira_tool.py` | 7 JIRA tool tests |
+| `tests/test_git_tool.py` | 7 Git tool tests |
+| `tests/test_code_agent.py` | 5 code agent tests |
+| `tests/test_graph.py` | 10 pipeline integration tests |
+| `config/__init__.py` | Package marker |
+| `src/__init__.py` | Package marker |
+| `src/state/__init__.py` | Package marker |
+| `src/agents/__init__.py` | Package marker |
+| `src/tools/__init__.py` | Package marker |
+| `tests/__init__.py` | Package marker |
 
-### Documentation — 12 files, 2,058 lines
+### Documentation — 12 files
 
-| File | Lines | Purpose |
-|------|-------|---------|
-| `CLAUDE.md` | 95 | Claude Code session instructions (auto-loaded) |
-| `ARCHITECTURE.md` | 123 | System design, data flow, state schema |
-| `AGENTS.md` | 207 | Every node documented in detail |
-| `TASKS.md` | 56 | Phase-by-phase build tracker |
-| `README.md` | 340 | User-facing docs + full setup guide |
-| `DEPLOYMENT.md` | 345 | Google Cloud Run Jobs deployment guide |
-| `claudeexecution.md` | 553 | How the project was built with Claude Code |
-| `BUILD_REPORT.md` | this | What it took to build (this file) |
-| `docs/module4.md` | 163 | Full product specification |
-| `pyproject.toml` | 65 | Dependencies + build config |
-| `Dockerfile` | 45 | Two-stage container build |
-| `.env.example` | 23 | Environment variable template |
-| `.dockerignore` | 43 | Docker build exclusions |
+| File | Purpose |
+|------|---------|
+| `CLAUDE.md` | Claude Code session instructions (auto-loaded every session) |
+| `ARCHITECTURE.md` | System design, data flow, state schema, Claude usage map |
+| `AGENTS.md` | Every pipeline node documented in detail |
+| `TASKS.md` | Phase-by-phase build tracker |
+| `README.md` | User-facing docs + full setup guide |
+| `DEPLOYMENT.md` | Google Cloud Run Jobs deployment guide |
+| `claudeexecution.md` | How the project was built with Claude Code |
+| `BUILD_REPORT.md` | This file |
+| `docs/module4.md` | Full product specification |
+| `pyproject.toml` | Dependencies + build config |
+| `Dockerfile` | Two-stage container build |
+| `.env.example` | Environment variable template |
+| `.dockerignore` | Docker build exclusions |
 
 ### Jupyter Notebook — 1 file
 
-| File | Cells | Lines | Purpose |
-|------|-------|-------|---------|
-| `sdlc_playground.ipynb` | 55 | 692 | Interactive component testing playground |
+| File | Cells | Purpose |
+|------|-------|---------|
+| `sdlc_playground.ipynb` | 55 | Interactive component testing playground |
 
 ### Cross-session memory — 2 files
 
@@ -165,38 +166,25 @@ of which tools were used, how many times, and why.
 
 ---
 
-## Total Project Size
-
-| Category | Files | Lines | Size |
-|----------|-------|-------|------|
-| Python source (hand-written) | 19 | 2,055 | ~85 KB |
-| Docs + config | 13 | 2,058 | ~75 KB |
-| Jupyter notebook | 1 | 692 | ~38 KB |
-| Memory files | 2 | ~120 | ~5 KB |
-| **Total (excl. __pycache__)** | **35** | **~4,925** | **~203 KB** |
-
----
-
 ## What Was Built — Feature Inventory
 
-### LangGraph Pipeline
+### Pipeline (Custom Async — src/pipeline.py)
 - 6 async node functions (1 per pipeline step)
-- 3 conditional edge routers (fetch, validation, test)
+- Conditional routing via inline `if` checks on state
 - 1 retry loop (execute_code → run_tests, max 2 retries)
-- Full graph compiled via `StateGraph.compile()`
+- `compile_graph()` backward-compat shim in `src/graph.py`
 
-### LLM Integration (Gemini)
-- 2 nodes use Gemini: `validate_story_node`, `execute_code_node`
+### LLM Integration
+- **Claude API** (`anthropic.AsyncAnthropic`): `validate_story_node` — evaluates story completeness, returns structured JSON
+- **Claude Code SDK** (`claude_code_sdk.query`): `execute_code_node` — spawns a sub-agent inside the target repo with Read/Write/Edit/Bash/Glob/Grep tools
 - 4 nodes are deterministic (no LLM): fetch, test, git, jira-close
-- Prompt engineering: role definition + structured JSON output
-- Markdown fence stripping for Gemini's response formatting habit
-- Retry context injection — failure details fed back into next attempt
+- Retry context injection — test failure details fed back into next Claude Code agent attempt
 
-### Tools (16 total)
-- JIRA: 4 tools (`fetch_epic`, `fetch_stories`, `update_status`, `add_comment`)
-- Git: 6 tools (`list_repo_files`, `get_current_branch`, `create_branch`, `stage_files`, `create_commit`, `push_branch`)
-- Filesystem: 5 tools (`read_file`, `write_file`, `list_directory`, `file_exists`, `run_command`)
-- Database: 3 tools (`get_schema_info`, `run_migration`, `execute_sql`)
+### Tools (16 total — plain Python functions)
+- JIRA: 4 functions (`fetch_epic`, `fetch_stories`, `update_status`, `add_comment`)
+- Git: 6 functions (`list_repo_files`, `get_current_branch`, `create_branch`, `stage_files`, `create_commit`, `push_branch`)
+- Filesystem: 5 functions (`read_file`, `write_file`, `list_directory`, `file_exists`, `run_command`)
+- Database: 3 functions (`get_schema_info`, `run_migration`, `execute_sql`)
 
 ### CLI
 - 2 commands: `sdlc run` (full pipeline) and `sdlc validate` (pre-flight check)
@@ -204,12 +192,12 @@ of which tools were used, how many times, and why.
 - Loguru logging (console + rotating file)
 - Lazy settings — `--help` works without `.env`
 
-### Tests (40 total, all passing)
-- 6 validator tests
+### Tests (35 total)
+- 6 validator tests (mock `anthropic.AsyncAnthropic`)
 - 7 JIRA tool tests
 - 7 Git tool tests
-- 5 code agent tests
-- 15 graph tests (10 router unit tests + 5 integration scenarios)
+- 5 code agent tests (mock `claude_code_sdk.query`)
+- 10 pipeline integration tests (mock all 6 nodes at `src.pipeline.*`)
 
 ### Deployment
 - Two-stage Dockerfile (builder + slim runtime)
@@ -233,8 +221,6 @@ of which tools were used, how many times, and why.
 ---
 
 ## Claude Code Internal Capabilities Used
-
-These are the underlying Claude Code behaviours that made the build work:
 
 | Capability | How it was used |
 |-----------|----------------|
@@ -261,14 +247,14 @@ The project was built across **14 human messages** (one per logical step):
 | 4 | "yes ready to build" | Phase 2: settings.py + sdlc_state.py |
 | 5 | "yes" | Phase 3: all 4 tool files |
 | 6 | "yes" | Phase 4: all 5 agent files |
-| 7 | "ok" | Phase 5: graph.py |
+| 7 | "ok" | Phase 5: pipeline.py + graph.py shim |
 | 8 | "yes" | Phase 6: main.py + lazy settings fix |
-| 9 | "yes" | Phase 7+8: 5 test files, 40 tests passing |
+| 9 | "yes" | Phase 7+8: 5 test files, tests passing |
 | 10 | "ok do that too" | Phase 8 complete: test_code_agent, test_graph, README |
-| 11 | "build claudeexecution.md" | claudeexecution.md (553 lines) |
+| 11 | "build claudeexecution.md" | claudeexecution.md |
 | 12 | "add how to run in README" | README setup section (8 steps + troubleshooting) |
 | 13 | "explain Cloud Run deploy" | Dockerfile + .dockerignore + DEPLOYMENT.md |
-| 14 | "build jupyter notebook" | sdlc_playground.ipynb (55 cells, 692 lines) |
+| 14 | "build jupyter notebook" | sdlc_playground.ipynb (55 cells) |
 | 15 | "write build report" | This file |
 
 **Average output per turn:** ~230 lines of code/docs per message.
@@ -279,11 +265,12 @@ The project was built across **14 human messages** (one per logical step):
 
 | Decision | Rationale |
 |----------|-----------|
-| LangGraph over a raw while-loop | Checkpointing, retry edges, and state persistence built in |
-| Gemini only in 2 of 6 nodes | LLM only where reasoning is needed; mechanical API calls stay deterministic |
-| `TypedDict` for state | Type safety with zero runtime overhead; works natively with LangGraph |
+| Custom async pipeline over LangGraph | The 6-step flow is linear with two conditional exits — a simple `async def run_pipeline()` is clearer and easier to test than a graph framework |
+| Claude API for validation | Simple prompt → JSON response; no tools needed, fast and cheap |
+| Claude Code SDK for code execution | Complex multi-step task requiring real file access and bash; Claude Code's built-in tools are more capable than manually wired tool schemas |
+| Plain Python functions for tools | No framework decorators (`@tool` removed) — functions are directly callable, independently testable, and importable by any layer |
+| `TypedDict` for state | Type safety with zero runtime overhead; passes cleanly between async functions |
 | Lazy settings with `_SettingsProxy` | Modules importable anywhere without credentials (tests, CI, `--help`) |
-| `@tool` decorator for all tools | LangChain tool format — bindable to any LLM, testable in isolation |
 | `{**state, "field": value}` everywhere | Immutable state updates — no accidental mutation across nodes |
 | Cloud Run Jobs (not Service) | Pipeline is a one-shot batch process, not a long-running HTTP server |
 | Two-stage Dockerfile | Builder stage installs deps; slim runtime stage keeps image small and secure |
@@ -297,9 +284,9 @@ The project was built across **14 human messages** (one per logical step):
 |---------|--------|-------|
 | Process all stories in an Epic (loop) | Medium | Currently processes first pending story only |
 | Slack/email notifications on completion | Low | Add a notify node after update_jira |
-| LangGraph checkpointing (resume on crash) | Low | Add `MemorySaver` to `compile_graph()` |
-| Pull Request creation after git push | Low | Add a GitHub tool + node after sync_git |
-| Multi-Epic batch processing | Medium | Wrap graph in an outer loop |
-| LangSmith tracing | Low | Add `LANGCHAIN_TRACING_V2=true` to .env |
+| Pull Request creation after git push | Low | Add a GitHub API call + node after sync_git |
+| Multi-Epic batch processing | Medium | Wrap pipeline in an outer loop |
 | Story prioritisation logic | Medium | Add scoring in fetch_stories_node |
 | Schema migration dry-run mode | Low | Alembic `--sql` flag in db_tool |
+| Streaming Claude Code output to console | Low | Log each AssistantMessage block in real time |
+| claude-opus-4-6 for harder stories | Low | Override `CLAUDE_MODEL` per epic based on complexity |

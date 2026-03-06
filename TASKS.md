@@ -15,24 +15,25 @@
 ### Phase 2: State Schema
 - [x] `src/state/sdlc_state.py` — SDLCState TypedDict
 
-### Phase 3: Tools (MCP Wrappers)
-- [x] `src/tools/jira_tool.py` — JIRA API tools
-- [x] `src/tools/git_tool.py` — Git tools
-- [x] `src/tools/filesystem_tool.py` — File I/O tools
-- [x] `src/tools/db_tool.py` — Alembic/DB tools
+### Phase 3: Tools (Plain Python Functions)
+- [x] `src/tools/jira_tool.py` — JIRA API functions
+- [x] `src/tools/git_tool.py` — Git functions
+- [x] `src/tools/filesystem_tool.py` — File I/O functions
+- [x] `src/tools/db_tool.py` — Alembic/DB functions
 
-### Phase 4: Agents (LangGraph Nodes)
-- [x] `src/agents/jira_agent.py` — fetch_stories + update_jira nodes
-- [x] `src/agents/validator_agent.py` — validate_story node
-- [x] `src/agents/code_agent.py` — execute_code node
-- [x] `src/agents/test_agent.py` — run_tests node
-- [x] `src/agents/git_agent.py` — sync_git node
+### Phase 4: Agents (Pipeline Nodes)
+- [x] `src/agents/jira_agent.py` — fetch_stories_node + update_jira_node
+- [x] `src/agents/validator_agent.py` — validate_story_node (Claude API)
+- [x] `src/agents/code_agent.py` — execute_code_node (Claude Code SDK)
+- [x] `src/agents/test_agent.py` — run_tests_node
+- [x] `src/agents/git_agent.py` — sync_git_node
 
-### Phase 5: Graph Assembly
-- [x] `src/graph.py` — LangGraph graph with nodes + edges + conditionals
+### Phase 5: Pipeline Assembly
+- [x] `src/pipeline.py` — async pipeline runner with conditional routing + retry loop
+- [x] `src/graph.py` — backward-compat shim wrapping pipeline.py
 
 ### Phase 6: CLI Entry Point
-- [x] `main.py` — Typer CLI (`sdlc run --epic EPIC-123`)
+- [x] `main.py` — Typer CLI (`sdlc run --epic EPIC-123`, `sdlc validate --epic EPIC-123`)
 
 ### Phase 7: Tests
 - [x] `tests/test_validator.py`
@@ -54,3 +55,4 @@
 - Each phase depends on the previous
 - Tools (Phase 3) can be built in parallel with each other
 - Agents (Phase 4) depend on tools being complete
+- LLM used in 2 of 6 nodes: Claude API (validate_story), Claude Code SDK (execute_code)

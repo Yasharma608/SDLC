@@ -1,7 +1,6 @@
 from pathlib import Path
 
 import git
-from langchain_core.tools import tool
 from loguru import logger
 
 from config.settings import settings
@@ -11,16 +10,12 @@ def _repo() -> git.Repo:
     return git.Repo(settings.git_repo_path)
 
 
-@tool
 def list_repo_files(subpath: str = "") -> list[str]:
     """List all tracked files in the git repository, optionally under a subpath."""
     try:
-        repo = _repo()
-        base = Path(settings.git_repo_path)
-        target = base / subpath if subpath else base
         files = [
             str(Path(item.path))
-            for item in repo.tree().traverse()
+            for item in _repo().tree().traverse()
             if item.type == "blob" and str(Path(item.path)).startswith(str(subpath))
         ]
         logger.info(f"Listed {len(files)} files under '{subpath or '/'}'")
@@ -30,18 +25,15 @@ def list_repo_files(subpath: str = "") -> list[str]:
         raise
 
 
-@tool
-def get_current_branch(placeholder: str = "") -> str:
+def get_current_branch() -> str:
     """Return the name of the currently active git branch."""
     try:
-        repo = _repo()
-        return repo.active_branch.name
+        return _repo().active_branch.name
     except Exception as e:
         logger.error(f"get_current_branch failed: {e}")
         raise
 
 
-@tool
 def create_branch(branch_name: str) -> dict:
     """Create and checkout a new git branch. Uses settings.git_branch_prefix as prefix."""
     try:
@@ -56,7 +48,6 @@ def create_branch(branch_name: str) -> dict:
         raise
 
 
-@tool
 def stage_files(file_paths: list[str]) -> dict:
     """Stage a list of file paths for the next git commit."""
     try:
@@ -69,7 +60,6 @@ def stage_files(file_paths: list[str]) -> dict:
         raise
 
 
-@tool
 def create_commit(message: str) -> dict:
     """Create a git commit with the given message. Files must be staged first."""
     try:
@@ -82,7 +72,6 @@ def create_commit(message: str) -> dict:
         raise
 
 
-@tool
 def push_branch(branch_name: str) -> dict:
     """Push the given branch to the 'origin' remote."""
     try:

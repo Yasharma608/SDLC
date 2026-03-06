@@ -1,8 +1,19 @@
 from jira import JIRA
-from langchain_core.tools import tool
 from loguru import logger
 
 from config.settings import settings
+
+# JIRA instances store acceptance criteria under different field names.
+# Try these in order before falling back to an empty string.
+_CRITERIA_FIELDS = ["acceptance_criteria", "customfield_10014", "customfield_10016"]
+
+
+def _extract_criteria(issue) -> str:
+    for field in _CRITERIA_FIELDS:
+        val = getattr(issue.fields, field, None)
+        if val:
+            return str(val)
+    return ""
 
 
 def _client() -> JIRA:
@@ -12,7 +23,6 @@ def _client() -> JIRA:
     )
 
 
-@tool
 def fetch_epic(epic_id: str) -> dict:
     """Fetch a JIRA Epic by ID and return its summary and description."""
     try:
@@ -29,7 +39,6 @@ def fetch_epic(epic_id: str) -> dict:
         raise
 
 
-@tool
 def fetch_stories(epic_id: str) -> list[dict]:
     """Fetch all User Stories that belong to the given Epic ID."""
     try:
@@ -42,7 +51,7 @@ def fetch_stories(epic_id: str) -> list[dict]:
                 "id": issue.key,
                 "title": issue.fields.summary,
                 "description": issue.fields.description or "",
-                "criteria": getattr(issue.fields, "acceptance_criteria", "") or "",
+                "criteria": _extract_criteria(issue),
                 "status": issue.fields.status.name,
                 "epic_id": epic_id,
             })
@@ -53,7 +62,6 @@ def fetch_stories(epic_id: str) -> list[dict]:
         raise
 
 
-@tool
 def update_status(story_id: str, status: str) -> dict:
     """Transition a JIRA ticket to the given status name (e.g. 'In Progress', 'Done')."""
     try:
@@ -73,7 +81,57 @@ def update_status(story_id: str, status: str) -> dict:
         raise
 
 
-@tool
+def create_epic(title: str, description: str, project_key: str) -> dict:
+    """Create a new JIRA Epic. Returns {id, key, title, url}."""
+    try:
+        client = _client()
+        issue = client.create_issue(fields={
+            "project": {"key": project_key},
+            "summary": title,
+            "description": description,
+            "issuetype": {"name": "Epic"},
+        })
+        logger.info(f"Created epic {issue.key}: {title}")
+        return {
+            "id": issue.id,
+            "key": issue.key,
+            "title": title,
+            "url": f"{settings.jira_url}/browse/{issue.key}",
+        }
+    except Exception as e:
+        logger.error(f"create_epic failed: {e}")
+        raise
+
+
+def create_story(
+    title: str,
+    description: str,
+    criteria: str,
+    epic_id: str,
+    project_key: str,
+) -> dict:
+    """Create a new User Story linked to an Epic. Returns {id, key, title, url}."""
+    try:
+        client = _client()
+        issue = client.create_issue(fields={
+            "project": {"key": project_key},
+            "summary": title,
+            "description": description,
+            "issuetype": {"name": "Story"},
+            "parent": {"key": epic_id},
+        })
+        logger.info(f"Created story {issue.key}: {title}")
+        return {
+            "id": issue.id,
+            "key": issue.key,
+            "title": title,
+            "url": f"{settings.jira_url}/browse/{issue.key}",
+        }
+    except Exception as e:
+        logger.error(f"create_story failed: {e}")
+        raise
+
+
 def add_comment(story_id: str, body: str) -> dict:
     """Add a comment to a JIRA ticket."""
     try:

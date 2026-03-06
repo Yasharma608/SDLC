@@ -13,10 +13,10 @@ async def fetch_stories_node(state: SDLCState) -> SDLCState:
     logger.info(f"[fetch_stories] Fetching epic {epic_id}")
 
     try:
-        epic = fetch_epic.invoke({"epic_id": epic_id})
+        epic = fetch_epic(epic_id)
         logger.info(f"[fetch_stories] Epic: {epic['title']}")
 
-        raw_stories = fetch_stories.invoke({"epic_id": epic_id})
+        raw_stories = fetch_stories(epic_id)
 
         # Filter to only stories not yet Done
         pending = [s for s in raw_stories if s["status"].lower() != "done"]
@@ -63,7 +63,7 @@ async def update_jira_node(state: SDLCState) -> SDLCState:
     logger.info(f"[update_jira] Closing ticket {story_id}")
 
     try:
-        update_status.invoke({"story_id": story_id, "status": "Done"})
+        update_status(story_id, "Done")
 
         test_results = state.get("test_results") or {}
         passed = test_results.get("passed", 0)
@@ -77,7 +77,7 @@ async def update_jira_node(state: SDLCState) -> SDLCState:
             f"- Branch: `{branch}`\n"
             f"- Tests: {passed} passed, {failed} failed\n"
         )
-        add_comment.invoke({"story_id": story_id, "body": comment})
+        add_comment(story_id, comment)
 
         logger.info(f"[update_jira] Ticket {story_id} transitioned to Done")
         return {**state, "jira_status": "Done"}

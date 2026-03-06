@@ -36,37 +36,32 @@ async def sync_git_node(state: SDLCState) -> SDLCState:
     logger.info(f"[sync_git] Syncing {len(changed_files)} file(s) for {story_id}")
 
     try:
-        # 1. Determine or create branch
         branch_suffix = _slugify(story_title)
         branch_name = f"{settings.git_branch_prefix}{story_id.lower()}-{branch_suffix}"
 
-        current = get_current_branch.invoke({"placeholder": ""})
+        current = get_current_branch()
         if current != branch_name:
             try:
-                create_branch.invoke({"branch_name": f"{story_id.lower()}-{branch_suffix}"})
+                create_branch(f"{story_id.lower()}-{branch_suffix}")
                 logger.info(f"[sync_git] Created branch: {branch_name}")
             except Exception:
-                # Branch may already exist — try checking out
                 import git
                 repo = git.Repo(settings.git_repo_path)
                 repo.git.checkout(branch_name)
                 logger.info(f"[sync_git] Checked out existing branch: {branch_name}")
 
-        # 2. Stage files
-        stage_files.invoke({"file_paths": changed_files})
+        stage_files(changed_files)
 
-        # 3. Commit
         commit_message = (
             f"[{story_id}] {story_title}\n\n"
             f"Story: {story_id}\n"
             f"Auto-committed by Automated SDLC pipeline"
         )
-        result = create_commit.invoke({"message": commit_message})
+        result = create_commit(commit_message)
         commit_sha = result["sha"]
         logger.info(f"[sync_git] Committed {commit_sha[:8]}")
 
-        # 4. Push
-        push_branch.invoke({"branch_name": branch_name})
+        push_branch(branch_name)
         logger.info(f"[sync_git] Pushed branch: {branch_name}")
 
         return {

@@ -1,184 +1,200 @@
-# AGENTS.md — LangGraph Nodes & Agent Responsibilities
+# AGENTS.md — Pipeline Nodes & Agent Responsibilities
 
 ## Overview
 
-Each node in the LangGraph graph is an async function that receives `SDLCState`, performs its task (using tools and/or Gemini), and returns an updated `SDLCState`.
+Each node in the pipeline (`src/pipeline.py`) is an async function that receives `SDLCState`, performs its task, and returns an updated `SDLCState`. Two nodes use Claude; the rest are pure Python.
+
+```
+fetch_stories → validate_story → execute_code → run_tests → sync_git → update_jira
+                      ↓                ↓
+                   (invalid)      (fail, retry)
+                      ↓                ↓
+                     END          execute_code
+```
 
 ---
 
 ## Node 1: `fetch_stories`
 **File:** `src/agents/jira_agent.py`
+**Claude Used:** No — pure JIRA SDK calls
 
 **Responsibility:**
 - Connect to JIRA using credentials from settings
 - Fetch the Epic by ID
 - Retrieve all child User Stories
-- Normalize stories into a standard dict format
-- Populate `state["stories"]` and set `state["current_story"]` to the first pending story
+- Filter out stories already in "Done" status
+- Normalize stories into `StoryDict` format
+- Set `current_story` to the first pending story
 
-**Tools Used:**
+**Tools Called:**
 - `jira_tool.fetch_epic(epic_id)`
 - `jira_tool.fetch_stories(epic_id)`
 
-**Gemini Used:** No — pure API call, no reasoning needed
-
 **State Updates:**
 ```python
-state["stories"] = [...]
+state["stories"] = [StoryDict(...), ...]
 state["current_story"] = stories[0]
 ```
+
+**Exit Conditions:**
+- No pending stories → `state["error"] = "No pending stories"` → pipeline stops
 
 ---
 
 ## Node 2: `validate_story`
 **File:** `src/agents/validator_agent.py`
+**Claude Used:** Yes — **Claude API** (`anthropic.AsyncAnthropic`)
 
 **Responsibility:**
-- Use Gemini to evaluate whether the current story has:
-  - A clear description
-  - Defined acceptance criteria
-  - Reasonable, well-scoped requirements
-- Return a validation result with pass/fail and reasoning
+- Use Claude to evaluate whether the current story is ready for development
+- Check for: clear description, defined acceptance criteria, bounded scope
+- Return a structured validation result
 
-**Tools Used:** None directly
-
-**Gemini Used:** Yes — LLM evaluates story completeness via prompt
-
-**Prompt Pattern:**
+**How Claude is used:**
 ```
-You are a senior BA. Evaluate this user story for completeness.
-Story: {current_story}
-Return JSON: {"valid": bool, "reason": str, "missing": list[str]}
+anthropic.AsyncAnthropic
+  model: claude-sonnet-4-6
+  input: story title + description + acceptance criteria
+  output: {"valid": bool, "reason": str, "missing": list[str]}
 ```
 
 **State Updates:**
 ```python
-state["validation_result"] = {"valid": True/False, "reason": "...", "missing": [...]}
+state["validation_result"] = {
+    "valid": True | False,
+    "reason": "one sentence explanation",
+    "missing": ["acceptance criteria", ...]
+}
 ```
 
-**Edge Condition:**
-- `valid == True` → proceed to `execute_code`
-- `valid == False` → route to END
+**Exit Conditions:**
+- `valid == False` → pipeline stops, logs reason
 
 ---
 
 ## Node 3: `execute_code`
 **File:** `src/agents/code_agent.py`
+**Claude Used:** Yes — **Claude Code SDK** (`claude_code_sdk.query`)
 
 **Responsibility:**
-- Use Gemini to interpret the story and determine required code changes
-- Read existing project files via filesystem tools
-- Apply changes (create new files or modify existing ones)
-- Handle database schema changes if story requires it
+- Spawn a Claude Code sub-agent inside the target repository (`GIT_REPO_PATH`)
+- The agent autonomously implements the User Story using built-in tools
+- Detect which files were changed after the agent finishes (via `git status`)
 
-**Tools Used:**
-- `filesystem_tool.read_file(path)`
-- `filesystem_tool.write_file(path, content)`
-- `filesystem_tool.list_directory(path)`
-- `db_tool.run_migration(description)`
-
-**Gemini Used:** Yes — core reasoning for code generation and file modification
-
-**Prompt Pattern:**
+**How Claude Code is used:**
 ```
-You are a senior Python developer.
-Story: {current_story}
-Existing files: {file_listing}
-Relevant file contents: {file_contents}
-Apply the minimum required changes to fulfill this story.
-Return a list of file operations: [{"action": "write|modify", "path": "...", "content": "..."}]
+claude_code_sdk.query(
+  prompt = story title + description + acceptance criteria + retry context,
+  options = ClaudeCodeOptions(
+    cwd = GIT_REPO_PATH,
+    allowed_tools = ["Read", "Write", "Edit", "Bash", "Glob", "Grep"],
+    max_turns = 30,
+  )
+)
 ```
+
+**What the Claude Code agent does (autonomously):**
+1. Lists the directory to understand project structure
+2. Reads relevant existing files
+3. Writes or edits files to implement the story
+4. Runs `python -m pytest` to self-verify
+5. Iterates until satisfied or max_turns reached
+
+**Retry Context:**
+- On retry, the previous test failure output is injected into the prompt so Claude can self-correct
 
 **State Updates:**
 ```python
-state["changed_files"] = ["src/...", "tests/..."]
+state["changed_files"] = ["src/feature.py", "tests/test_feature.py", ...]
 ```
 
-**Retry Context:**
-- On retry, `state["test_results"]` (failure details) is injected into prompt
+**Exit Conditions:**
+- Claude Code sub-agent returns error → `state["error"]` set → pipeline stops
 
 ---
 
 ## Node 4: `run_tests`
 **File:** `src/agents/test_agent.py`
+**Claude Used:** No — deterministic subprocess execution
 
 **Responsibility:**
-- Execute `pytest` against the changed files (or full test suite)
-- Parse stdout for pass/fail counts
-- Return structured test results
+- Run the full pytest test suite against the target repo
+- Parse stdout for pass/fail counts and FAILED lines
+- Increment retry counter on failure
 
-**Tools Used:**
-- `filesystem_tool.run_command("pytest tests/ -v --tb=short")`
-
-**Gemini Used:** No — deterministic subprocess execution
+**Tools Called:**
+- `filesystem_tool.run_command("python -m pytest tests/ -v --tb=short -q")`
 
 **State Updates:**
 ```python
 state["test_results"] = {
     "passed": 12,
     "failed": 0,
-    "errors": [],
+    "errors": ["FAILED tests/test_x.py::test_foo"],
     "output": "..."
 }
+state["retry_count"] += 1  # only on failure
 ```
 
-**Edge Condition:**
+**Exit Conditions:**
 - `failed == 0` → proceed to `sync_git`
-- `failed > 0` AND `retry_count < 2` → increment retry, go back to `execute_code`
-- `failed > 0` AND `retry_count >= 2` → route to END with error
+- `failed > 0` AND `retry_count < max_code_retries` → back to `execute_code`
+- `failed > 0` AND `retry_count >= max_code_retries` → pipeline stops
 
 ---
 
 ## Node 5: `sync_git`
 **File:** `src/agents/git_agent.py`
+**Claude Used:** No — deterministic Git operations via GitPython
 
 **Responsibility:**
-- Stage all changed files
-- Create a commit with a message tied to the JIRA ticket
-- Push to the remote branch
-- Store the commit SHA in state
+- Create a feature branch named `feature/{story-id}-{story-slug}`
+- Stage all files in `state["changed_files"]`
+- Create a commit linking back to the JIRA ticket
+- Push the branch to remote origin
 
-**Tools Used:**
-- `git_tool.stage_files(file_list)`
+**Tools Called:**
+- `git_tool.get_current_branch()`
+- `git_tool.create_branch(branch_name)`
+- `git_tool.stage_files(file_paths)`
 - `git_tool.create_commit(message)`
-- `git_tool.push_branch(branch)`
-
-**Gemini Used:** No — deterministic Git operations
+- `git_tool.push_branch(branch_name)`
 
 **Commit Message Format:**
 ```
-[{epic_id}] {story_title}
+[STORY-ID] story title
 
-Story: {story_id}
+Story: STORY-ID
 Auto-committed by Automated SDLC pipeline
 ```
 
 **State Updates:**
 ```python
-state["commit_sha"] = "abc123..."
+state["commit_sha"] = "abc123def456..."
+state["branch_name"] = "feature/story-42-add-user-auth"
 ```
 
 ---
 
 ## Node 6: `update_jira`
 **File:** `src/agents/jira_agent.py`
+**Claude Used:** No — pure JIRA SDK calls
 
 **Responsibility:**
 - Transition the JIRA ticket to "Done"
-- Add a comment linking the commit SHA and test results
+- Post a summary comment linking commit SHA, branch, and test results
 
-**Tools Used:**
+**Tools Called:**
 - `jira_tool.update_status(story_id, "Done")`
 - `jira_tool.add_comment(story_id, comment_body)`
-
-**Gemini Used:** No — pure API call
 
 **Comment Format:**
 ```
 Automated SDLC pipeline completed.
-Commit: {commit_sha}
-Tests: {passed} passed, {failed} failed
-Branch: {branch_name}
+
+- Commit: `abc123`
+- Branch: `feature/story-42-add-user-auth`
+- Tests: 12 passed, 0 failed
 ```
 
 **State Updates:**
@@ -188,20 +204,32 @@ state["jira_status"] = "Done"
 
 ---
 
-## Graph Edge Summary
+## Pipeline Routing Summary
 
 ```python
-graph.add_edge("fetch_stories", "validate_story")
-graph.add_conditional_edges("validate_story", route_validation, {
-    "valid": "execute_code",
-    "invalid": END
-})
-graph.add_edge("execute_code", "run_tests")
-graph.add_conditional_edges("run_tests", route_tests, {
-    "pass": "sync_git",
-    "retry": "execute_code",
-    "fail": END
-})
-graph.add_edge("sync_git", "update_jira")
-graph.add_edge("update_jira", END)
+# src/pipeline.py
+
+state = await fetch_stories_node(state)
+if state["error"] or not state["current_story"]:
+    return state                          # → END
+
+state = await validate_story_node(state)
+if not state["validation_result"]["valid"]:
+    return state                          # → END
+
+while True:
+    state = await execute_code_node(state)
+    if state["error"]:
+        return state                      # → END
+
+    state = await run_tests_node(state)
+    if test_results["failed"] == 0:
+        break                             # → sync_git
+    if retry_count >= max_retries:
+        return state                      # → END
+    # else: loop back to execute_code
+
+state = await sync_git_node(state)
+state = await update_jira_node(state)
+return state                              # → END (success)
 ```

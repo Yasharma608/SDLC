@@ -1,7 +1,6 @@
 import subprocess
 from pathlib import Path
 
-from langchain_core.tools import tool
 from loguru import logger
 
 from config.settings import settings
@@ -15,7 +14,6 @@ def _abs(path: str) -> Path:
     return p
 
 
-@tool
 def read_file(path: str) -> str:
     """Read and return the contents of a file. Path can be relative to the repo root."""
     try:
@@ -30,7 +28,6 @@ def read_file(path: str) -> str:
         raise
 
 
-@tool
 def write_file(path: str, content: str) -> dict:
     """Write content to a file, creating parent directories as needed."""
     try:
@@ -44,7 +41,6 @@ def write_file(path: str, content: str) -> dict:
         raise
 
 
-@tool
 def list_directory(path: str = "") -> list[str]:
     """List all files recursively under a directory. Path is relative to repo root."""
     try:
@@ -61,13 +57,11 @@ def list_directory(path: str = "") -> list[str]:
         raise
 
 
-@tool
 def file_exists(path: str) -> bool:
     """Check whether a file exists at the given path (relative to repo root)."""
     return _abs(path).is_file()
 
 
-@tool
 def run_command(command: str) -> dict:
     """Run a shell command inside the git repo directory and return stdout/stderr/exit code."""
     try:

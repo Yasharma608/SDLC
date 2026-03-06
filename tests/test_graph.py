@@ -1,82 +1,18 @@
 """
-Integration tests for the full LangGraph pipeline.
-All external calls (JIRA, Git, Gemini, filesystem) are mocked.
+Integration tests for the full SDLC pipeline (src/pipeline.py).
+All external calls (JIRA, Git, Claude API, Claude Code SDK, filesystem) are mocked.
 These tests verify routing logic and state flow end-to-end.
 """
-import json
 import pytest
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import patch
 
-from src.graph import compile_graph, route_after_fetch, route_after_validation, route_after_tests
-from src.state.sdlc_state import initial_state, SDLCState
-
-
-# ---------------------------------------------------------------------------
-# Unit tests for conditional routers
-# ---------------------------------------------------------------------------
-
-def test_route_after_fetch_proceeds_when_story_present():
-    state = initial_state("EPIC-10")
-    state["current_story"] = {"id": "PROJ-1", "title": "t", "description": "d",
-                               "criteria": "c", "status": "To Do", "epic_id": "EPIC-10"}
-    assert route_after_fetch(state) == "validate"
-
-
-def test_route_after_fetch_ends_on_error():
-    state = initial_state("EPIC-10")
-    state["error"] = "JIRA unreachable"
-    assert route_after_fetch(state) == "end"
-
-
-def test_route_after_fetch_ends_when_no_story():
-    state = initial_state("EPIC-10")
-    assert route_after_fetch(state) == "end"
-
-
-def test_route_after_validation_proceeds_when_valid():
-    state = initial_state("EPIC-10")
-    state["validation_result"] = {"valid": True, "reason": "ok", "missing": []}
-    assert route_after_validation(state) == "execute"
-
-
-def test_route_after_validation_ends_when_invalid():
-    state = initial_state("EPIC-10")
-    state["validation_result"] = {"valid": False, "reason": "missing criteria", "missing": ["criteria"]}
-    assert route_after_validation(state) == "end"
-
-
-def test_route_after_validation_ends_when_no_result():
-    state = initial_state("EPIC-10")
-    assert route_after_validation(state) == "end"
-
-
-def test_route_after_tests_sync_on_pass():
-    state = initial_state("EPIC-10")
-    state["test_results"] = {"passed": 5, "failed": 0, "errors": [], "output": ""}
-    assert route_after_tests(state) == "sync"
-
-
-def test_route_after_tests_retry_when_under_limit():
-    state = initial_state("EPIC-10")
-    state["test_results"] = {"passed": 0, "failed": 2, "errors": [], "output": ""}
-    state["retry_count"] = 1  # max is 2 by default
-    assert route_after_tests(state) == "retry"
-
-
-def test_route_after_tests_end_when_retries_exhausted():
-    state = initial_state("EPIC-10")
-    state["test_results"] = {"passed": 0, "failed": 1, "errors": [], "output": ""}
-    state["retry_count"] = 2  # at max
-    assert route_after_tests(state) == "end"
-
-
-def test_route_after_tests_end_when_no_results():
-    state = initial_state("EPIC-10")
-    assert route_after_tests(state) == "end"
+from src.pipeline import run_pipeline
+from src.graph import compile_graph
+from src.state.sdlc_state import initial_state
 
 
 # ---------------------------------------------------------------------------
-# Full graph integration tests (all nodes mocked)
+# Helpers
 # ---------------------------------------------------------------------------
 
 def _story():
@@ -102,21 +38,17 @@ def _patch_all_nodes(
 
     async def mock_fetch(state):
         return {**state, **(fetch_result or {
-            "stories": [story],
-            "current_story": story,
-            "error": "",
+            "stories": [story], "current_story": story, "error": "",
         })}
 
     async def mock_validate(state):
         return {**state, **(validation_result or {
-            "validation_result": {"valid": True, "reason": "ok", "missing": []},
-            "error": "",
+            "validation_result": {"valid": True, "reason": "ok", "missing": []}, "error": "",
         })}
 
     async def mock_execute(state):
         return {**state, **(code_result or {
-            "changed_files": ["src/auth/login.py"],
-            "error": "",
+            "changed_files": ["src/auth/login.py"], "error": "",
         })}
 
     async def mock_tests(state):
@@ -127,39 +59,58 @@ def _patch_all_nodes(
 
     async def mock_git(state):
         return {**state, **(git_result or {
-            "commit_sha": "abc123",
-            "branch_name": "feature/proj-42-add-login",
-            "error": "",
+            "commit_sha": "abc123", "branch_name": "feature/proj-42-add-login", "error": "",
         })}
 
     async def mock_jira(state):
         return {**state, **(jira_result or {
-            "jira_status": "Done",
-            "error": "",
+            "jira_status": "Done", "error": "",
         })}
 
     return (
-        patch("src.graph.fetch_stories_node", mock_fetch),
-        patch("src.graph.validate_story_node", mock_validate),
-        patch("src.graph.execute_code_node", mock_execute),
-        patch("src.graph.run_tests_node", mock_tests),
-        patch("src.graph.sync_git_node", mock_git),
-        patch("src.graph.update_jira_node", mock_jira),
+        patch("src.pipeline.fetch_stories_node", mock_fetch),
+        patch("src.pipeline.validate_story_node", mock_validate),
+        patch("src.pipeline.execute_code_node", mock_execute),
+        patch("src.pipeline.run_tests_node", mock_tests),
+        patch("src.pipeline.sync_git_node", mock_git),
+        patch("src.pipeline.update_jira_node", mock_jira),
     )
 
 
+# ---------------------------------------------------------------------------
+# Happy path
+# ---------------------------------------------------------------------------
+
 @pytest.mark.asyncio
 async def test_full_pipeline_happy_path():
+    patches = _patch_all_nodes()
+    with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+        state = initial_state("EPIC-10")
+        result = await run_pipeline(state)
+
+    assert result["error"] == ""
+    assert len(result["story_results"]) == 1
+    sr = result["story_results"][0]
+    assert sr["outcome"] == "done"
+    assert sr["commit_sha"] == "abc123"
+    assert sr["id"] == "PROJ-42"
+
+
+@pytest.mark.asyncio
+async def test_compile_graph_adapter_works():
+    """compile_graph() shim must still work for backward compat."""
     patches = _patch_all_nodes()
     with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
         app = compile_graph()
         state = initial_state("EPIC-10")
         result = await app.ainvoke(state)
 
-    assert result["jira_status"] == "Done"
-    assert result["commit_sha"] == "abc123"
-    assert result["error"] == ""
+    assert result["story_results"][0]["outcome"] == "done"
 
+
+# ---------------------------------------------------------------------------
+# Routing — fetch failure
+# ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
 async def test_pipeline_stops_on_fetch_error():
@@ -167,14 +118,26 @@ async def test_pipeline_stops_on_fetch_error():
         fetch_result={"stories": [], "current_story": None, "error": "JIRA down"}
     )
     with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
-        app = compile_graph()
-        state = initial_state("EPIC-10")
-        result = await app.ainvoke(state)
+        result = await run_pipeline(initial_state("EPIC-10"))
 
-    assert result["jira_status"] == ""
-    assert result["commit_sha"] == ""
+    assert result["story_results"] == []
     assert result["error"] == "JIRA down"
 
+
+@pytest.mark.asyncio
+async def test_pipeline_stops_when_no_stories():
+    patches = _patch_all_nodes(
+        fetch_result={"stories": [], "current_story": None, "error": "No pending stories"}
+    )
+    with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+        result = await run_pipeline(initial_state("EPIC-10"))
+
+    assert result["story_results"] == []
+
+
+# ---------------------------------------------------------------------------
+# Routing — validation failure
+# ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
 async def test_pipeline_stops_on_validation_failure():
@@ -185,14 +148,17 @@ async def test_pipeline_stops_on_validation_failure():
         }
     )
     with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
-        app = compile_graph()
-        state = initial_state("EPIC-10")
-        result = await app.ainvoke(state)
+        result = await run_pipeline(initial_state("EPIC-10"))
 
-    assert result["jira_status"] == ""
-    assert result["commit_sha"] == ""
-    assert result["validation_result"]["valid"] is False
+    assert len(result["story_results"]) == 1
+    sr = result["story_results"][0]
+    assert sr["outcome"] == "skipped"
+    assert "missing criteria" in sr["reason"]
 
+
+# ---------------------------------------------------------------------------
+# Routing — test retry
+# ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
 async def test_pipeline_retries_on_test_failure_then_succeeds():
@@ -211,7 +177,6 @@ async def test_pipeline_retries_on_test_failure_then_succeeds():
 
     async def mock_tests(state):
         call_count["tests"] += 1
-        # Fail on first call, pass on second
         if call_count["tests"] == 1:
             return {**state,
                     "test_results": {"passed": 0, "failed": 1, "errors": ["AssertionError"], "output": ""},
@@ -226,20 +191,18 @@ async def test_pipeline_retries_on_test_failure_then_succeeds():
     async def mock_jira(state):
         return {**state, "jira_status": "Done", "error": ""}
 
-    with patch("src.graph.fetch_stories_node", mock_fetch), \
-         patch("src.graph.validate_story_node", mock_validate), \
-         patch("src.graph.execute_code_node", mock_execute), \
-         patch("src.graph.run_tests_node", mock_tests), \
-         patch("src.graph.sync_git_node", mock_git), \
-         patch("src.graph.update_jira_node", mock_jira):
+    with patch("src.pipeline.fetch_stories_node", mock_fetch), \
+         patch("src.pipeline.validate_story_node", mock_validate), \
+         patch("src.pipeline.execute_code_node", mock_execute), \
+         patch("src.pipeline.run_tests_node", mock_tests), \
+         patch("src.pipeline.sync_git_node", mock_git), \
+         patch("src.pipeline.update_jira_node", mock_jira):
 
-        app = compile_graph()
-        state = initial_state("EPIC-10")
-        result = await app.ainvoke(state)
+        result = await run_pipeline(initial_state("EPIC-10"))
 
     assert call_count["execute"] == 2
     assert call_count["tests"] == 2
-    assert result["jira_status"] == "Done"
+    assert result["story_results"][0]["outcome"] == "done"
 
 
 @pytest.mark.asyncio
@@ -255,29 +218,103 @@ async def test_pipeline_ends_after_max_retries():
         return {**state, "changed_files": ["src/auth/login.py"], "error": ""}
 
     async def mock_tests(state):
-        # Always fail and always report retry_count >= max
+        # Always fail, always at/above max retries
         return {**state,
                 "test_results": {"passed": 0, "failed": 1, "errors": ["fail"], "output": ""},
-                "retry_count": 2,  # at or above max
-                "error": ""}
+                "retry_count": 2, "error": ""}
 
     async def mock_git(state):
-        return {**state, "commit_sha": "nope", "branch_name": "", "error": ""}
+        return {**state, "commit_sha": "", "branch_name": "", "error": ""}
 
     async def mock_jira(state):
         return {**state, "jira_status": "Done", "error": ""}
 
-    with patch("src.graph.fetch_stories_node", mock_fetch), \
-         patch("src.graph.validate_story_node", mock_validate), \
-         patch("src.graph.execute_code_node", mock_execute), \
-         patch("src.graph.run_tests_node", mock_tests), \
-         patch("src.graph.sync_git_node", mock_git), \
-         patch("src.graph.update_jira_node", mock_jira):
+    with patch("src.pipeline.fetch_stories_node", mock_fetch), \
+         patch("src.pipeline.validate_story_node", mock_validate), \
+         patch("src.pipeline.execute_code_node", mock_execute), \
+         patch("src.pipeline.run_tests_node", mock_tests), \
+         patch("src.pipeline.sync_git_node", mock_git), \
+         patch("src.pipeline.update_jira_node", mock_jira):
 
-        app = compile_graph()
-        state = initial_state("EPIC-10")
-        result = await app.ainvoke(state)
+        result = await run_pipeline(initial_state("EPIC-10"))
 
-    # Pipeline should have stopped — jira never updated to Done
-    assert result["jira_status"] == ""
-    assert result["test_results"]["failed"] == 1
+    # Story errored — git and jira never ran
+    assert result["story_results"][0]["outcome"] == "error"
+
+
+# ---------------------------------------------------------------------------
+# Routing — git failure
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_pipeline_stops_on_git_failure():
+    patches = _patch_all_nodes(
+        git_result={"commit_sha": "", "branch_name": "", "error": "remote rejected"}
+    )
+    with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+        result = await run_pipeline(initial_state("EPIC-10"))
+
+    assert result["story_results"][0]["outcome"] == "error"
+    assert result["story_results"][0]["error"] == "remote rejected"
+
+
+# ---------------------------------------------------------------------------
+# Dry-run mode
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_pipeline_dry_run_stops_after_validation():
+    patches = _patch_all_nodes()
+    with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+        result = await run_pipeline(initial_state("EPIC-10"), dry_run=True)
+
+    assert result["story_results"][0]["outcome"] == "dry-run"
+    # Ensure no commit was made
+    assert result["story_results"][0].get("commit_sha") is None
+
+
+# ---------------------------------------------------------------------------
+# Multi-story loop
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_pipeline_processes_multiple_stories():
+    story1 = {**_story(), "id": "PROJ-42", "title": "Add login"}
+    story2 = {**_story(), "id": "PROJ-43", "title": "Add logout"}
+
+    async def mock_fetch(state):
+        return {**state, "stories": [story1, story2], "current_story": story1, "error": ""}
+
+    async def mock_validate(state):
+        return {**state, "validation_result": {"valid": True, "reason": "ok", "missing": []}, "error": ""}
+
+    commit_counter = {"n": 0}
+
+    async def mock_execute(state):
+        return {**state, "changed_files": ["src/f.py"], "error": ""}
+
+    async def mock_tests(state):
+        return {**state, "test_results": {"passed": 1, "failed": 0, "errors": [], "output": ""}, "error": ""}
+
+    async def mock_git(state):
+        commit_counter["n"] += 1
+        sha = f"sha{commit_counter['n']}"
+        return {**state, "commit_sha": sha, "branch_name": "feature/x", "error": ""}
+
+    async def mock_jira(state):
+        return {**state, "jira_status": "Done", "error": ""}
+
+    with patch("src.pipeline.fetch_stories_node", mock_fetch), \
+         patch("src.pipeline.validate_story_node", mock_validate), \
+         patch("src.pipeline.execute_code_node", mock_execute), \
+         patch("src.pipeline.run_tests_node", mock_tests), \
+         patch("src.pipeline.sync_git_node", mock_git), \
+         patch("src.pipeline.update_jira_node", mock_jira):
+
+        result = await run_pipeline(initial_state("EPIC-10"))
+
+    assert len(result["story_results"]) == 2
+    assert result["story_results"][0]["outcome"] == "done"
+    assert result["story_results"][0]["id"] == "PROJ-42"
+    assert result["story_results"][1]["outcome"] == "done"
+    assert result["story_results"][1]["id"] == "PROJ-43"

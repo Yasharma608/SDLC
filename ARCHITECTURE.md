@@ -3,17 +3,25 @@
 ## System Overview
 
 ```
-+------------------+       +-------------------+       +------------------+
-|   JIRA (MCP)     | ----> |  LangGraph Graph  | ----> |   Git (MCP)      |
-|  Epics & Stories |       |  (Orchestrator)   |       |  Commit + Push   |
-+------------------+       +-------------------+       +------------------+
-                                    |
-                    +---------------+---------------+
-                    |               |               |
-             +------+------+  +-----+------+  +----+-------+
-             |  Gemini LLM |  | File System|  |  Database  |
-             |  (Reasoning)|  |  (MCP/IO)  |  |  (Alembic) |
-             +-------------+  +------------+  +------------+
++------------------+       +----------------------+       +------------------+
+|   JIRA (SDK)     | ----> |   Async Pipeline     | ----> |   Git (GitPython)|
+|  Epics & Stories |       |  (src/pipeline.py)   |       |  Commit + Push   |
++------------------+       +----------------------+       +------------------+
+                                      |
+                    +-----------------+-----------------+
+                    |                                   |
+          +---------+----------+             +----------+---------+
+          |   Claude API       |             |  Claude Code SDK   |
+          | (anthropic SDK)    |             | (claude-code-sdk)  |
+          | Story Validation   |             | Agentic Code Exec  |
+          +--------------------+             +--------------------+
+                                                       |
+                                         +-------------+-------------+
+                                         |             |             |
+                                   +-----+----+  +-----+----+  +----+------+
+                                   | File I/O |  |  Bash    |  | Database  |
+                                   | R/W/Edit |  | pytest   |  | Alembic   |
+                                   +----------+  +----------+  +-----------+
 ```
 
 ## Data Flow
@@ -22,102 +30,135 @@
 1. CLI triggers pipeline with Epic ID
         |
         v
-2. [fetch_stories node]
+2. [fetch_stories node]        — src/agents/jira_agent.py
    - Calls JIRA API to fetch Epic
-   - Breaks Epic into User Stories
-   - Stores stories list in SDLCState
+   - Retrieves all child User Stories
+   - Filters out already-Done stories
+   - Stores list in SDLCState, sets current_story to first pending
         |
-        v
-3. [validate_story node]
-   - Gemini LLM checks story for completeness:
-     * Has acceptance criteria?
-     * Has clear description?
-     * Is scope well-defined?
-   - If invalid → transition to END with error
+        v (no stories → END)
+3. [validate_story node]       — src/agents/validator_agent.py
+   - Claude API evaluates the story for completeness:
+     * Has a clear description?
+     * Has defined acceptance criteria?
+     * Is scope bounded and implementable?
+   - Returns JSON: { valid, reason, missing[] }
+   - If invalid → END with reason
    - If valid → continue
         |
-        v
-4. [execute_code node]
-   - Gemini LLM reads existing project files
-   - Determines what to create/modify
-   - Applies changes via filesystem tools
-   - Stores list of changed files in SDLCState
+        v (invalid → END)
+4. [execute_code node]         — src/agents/code_agent.py
+   - Spawns a Claude Code SDK sub-agent in the target repository
+   - Agent autonomously:
+     * Lists directory to understand project structure
+     * Reads relevant existing files
+     * Writes/edits files to implement the story
+     * Runs tests to self-verify (python -m pytest)
+   - Pipeline detects changed files via git status after agent exits
+   - Stores changed file list in SDLCState
         |
         v
-5. [run_tests node]
-   - Executes pytest against changed code
-   - Parses pass/fail results
-   - If fail → retry execute_code (max 2 retries)
+5. [run_tests node]            — src/agents/test_agent.py
+   - Runs pytest against the full test suite
+   - Parses stdout for pass/fail counts and error details
+   - If fail + retries remaining → back to execute_code with error context
    - If pass → continue
         |
-        v
-6. [sync_git node]
-   - Stages changed files
-   - Creates commit with message: "[EPIC-123] story title"
-   - Maps commit SHA to JIRA ticket
-   - Pushes to remote branch
+        v (fail + retries exhausted → END)
+6. [sync_git node]             — src/agents/git_agent.py
+   - Creates a feature branch: feature/{story-id}-{story-slug}
+   - Stages all changed files
+   - Creates commit: "[STORY-ID] story title"
+   - Pushes branch to remote
+   - Stores commit SHA and branch name in SDLCState
         |
         v
-7. [update_jira node]
+7. [update_jira node]          — src/agents/jira_agent.py
    - Transitions JIRA ticket status to "Done"
-   - Adds comment with commit SHA and test results summary
+   - Adds comment with commit SHA, branch, and test results summary
         |
         v
 8. END
 ```
 
-## LangGraph State (SDLCState)
+## Pipeline State (SDLCState)
 
-| Field | Type | Description |
-|-------|------|-------------|
-| `epic_id` | str | JIRA Epic ID being processed |
-| `stories` | list[dict] | All stories fetched from Epic |
-| `current_story` | dict | Story currently being executed |
-| `validation_result` | dict | Result of story validation |
-| `changed_files` | list[str] | Files modified during execution |
-| `test_results` | dict | pytest output summary |
-| `commit_sha` | str | Git commit SHA after push |
-| `retry_count` | int | Code execution retry counter |
-| `error` | str | Error message if any node fails |
-| `jira_status` | str | Final JIRA ticket status |
+| Field | Type | Set By |
+|-------|------|--------|
+| `epic_id` | str | CLI input |
+| `stories` | list[StoryDict] | fetch_stories |
+| `current_story` | StoryDict \| None | fetch_stories |
+| `validation_result` | ValidationResult \| None | validate_story |
+| `changed_files` | list[str] | execute_code (via git status) |
+| `retry_count` | int | run_tests (incremented on failure) |
+| `test_results` | TestResults \| None | run_tests |
+| `commit_sha` | str | sync_git |
+| `branch_name` | str | sync_git |
+| `jira_status` | str | update_jira |
+| `error` | str | any node on failure |
+| `metadata` | dict | catch-all for extras |
 
-## MCP Integration Map
+## Claude Usage Map
 
-| MCP | Tools Used | Nodes That Use It |
-|-----|-----------|-------------------|
-| JIRA | fetch_epic, fetch_stories, update_status, add_comment | fetch_stories, update_jira |
-| Git | read_repo, stage_files, create_commit, push_branch | execute_code (read), sync_git |
-| File System | read_file, write_file, list_directory | execute_code |
-| Database | run_migration, check_schema | execute_code (if schema change needed) |
+| Node | Claude Component | Purpose |
+|------|-----------------|---------|
+| `validate_story` | Claude API (`anthropic.AsyncAnthropic`) | Evaluate story completeness, return structured JSON |
+| `execute_code` | Claude Code SDK (`claude_code_sdk.query`) | Agentic implementation — reads/writes/runs code in the target repo |
+| All others | — | Pure Python, no LLM needed |
+
+## Tool Layer
+
+Tools are plain Python functions in `src/tools/`. They are called directly by agent nodes (no framework decorators).
+
+| Module | Functions | Used By |
+|--------|-----------|---------|
+| `jira_tool.py` | `fetch_epic`, `fetch_stories`, `update_status`, `add_comment` | jira_agent |
+| `git_tool.py` | `get_current_branch`, `create_branch`, `stage_files`, `create_commit`, `push_branch` | git_agent |
+| `filesystem_tool.py` | `read_file`, `write_file`, `list_directory`, `file_exists`, `run_command` | test_agent; also available to Claude Code sub-agent |
+| `db_tool.py` | `get_schema_info`, `run_migration`, `execute_sql` | Claude Code sub-agent calls these when schema changes are needed |
 
 ## Retry Logic
 
 ```
-execute_code → run_tests → PASS → sync_git
-                    |
-                   FAIL
-                    |
-              retry_count < 2?
-                  YES → execute_code (with error context)
-                  NO  → END (with failure status)
+execute_code
+     |
+     v
+run_tests ──── passed ──────────────────► sync_git
+     |
+  failed
+     |
+  retry_count < max_retries (default: 2)?
+     |
+    YES ── inject test errors into prompt ──► execute_code
+     |
+    NO ──────────────────────────────────► END (failure)
 ```
+
+On retry, the full test failure output is injected into the Claude Code agent's prompt so it can self-correct.
 
 ## Folder Responsibilities
 
 ```
-src/state/       — Shared state schema (SDLCState TypedDict)
-src/tools/       — Thin wrappers around external APIs (@tool decorated)
-src/agents/      — LangGraph node functions (use tools + Gemini)
-src/graph.py     — Graph assembly: nodes + edges + conditions
-config/          — Settings (Pydantic), loaded once at startup
-main.py          — CLI entry point (Typer)
+src/state/       — Shared state schema (SDLCState TypedDict + sub-types)
+src/tools/       — Plain Python wrappers around JIRA, Git, filesystem, DB
+src/agents/      — Async pipeline node functions (6 nodes)
+src/pipeline.py  — Pipeline runner: sequences nodes, handles routing + retry
+src/graph.py     — Backward-compat shim (wraps pipeline.py)
+config/          — Pydantic Settings, loaded once at startup
+main.py          — Typer CLI (sdlc run, sdlc validate commands)
 tests/           — Unit tests for tools and agents
 ```
 
 ## Key Design Decisions
 
-1. **LangGraph over raw loops** — Gives us checkpointing, retry edges, and state persistence out of the box.
-2. **Gemini as reasoning LLM** — Used only where reasoning is needed (validation, code generation). Not used for mechanical API calls.
-3. **Tools are thin wrappers** — Tools do one thing. Agents compose tools. This keeps tools testable in isolation.
-4. **State is the single source of truth** — All data passes through `SDLCState`. No global variables.
-5. **Alembic for schema sync** — Database changes are tracked as migrations, not raw SQL, to keep schema auditable.
+1. **Claude API for validation, Claude Code SDK for execution** — Validation is a simple prompt → JSON task suited to the messages API. Code execution is a complex multi-step agentic task; Claude Code's built-in file/bash tools are more capable and reliable than manually wiring tool schemas.
+
+2. **Custom async pipeline instead of LangGraph** — The flow is a linear sequence with two conditional exits. A simple `async def run_pipeline()` is easier to read, debug, and test than a graph framework. LangGraph added heavy dependencies for no architectural benefit here.
+
+3. **Tools are plain Python functions** — Removing the `@tool` decorator (LangChain) makes tools independently testable, importable, and usable by any layer — including the Claude Code sub-agent running in the repo context.
+
+4. **State is the single source of truth** — All data passes through `SDLCState`. No global variables, no side-channel communication between nodes.
+
+5. **Git operations owned by the pipeline** — The Claude Code sub-agent is explicitly told not to run git commands. Staging, branching, committing, and pushing are handled by `sync_git_node` so they are always predictable and auditable.
+
+6. **Alembic for schema sync** — Database changes are tracked as migrations, not raw SQL, to keep schema history auditable and reversible.

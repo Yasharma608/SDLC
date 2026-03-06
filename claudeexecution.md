@@ -10,12 +10,13 @@ A practical reference for building complex agentic Python projects with Claude C
 An end-to-end Automated SDLC pipeline that connects:
 
 ```
-JIRA (requirements) → LangGraph (orchestration) → Gemini (LLM reasoning)
+JIRA (requirements) → Async Pipeline (orchestration)
+    → Claude API (validation) → Claude Code SDK (code execution)
     → File System (code changes) → pytest (verification)
     → Git (version control) → JIRA (close ticket)
 ```
 
-**Stack:** Python 3.12, LangGraph, Google Gemini, JIRA SDK, GitPython, SQLAlchemy/Alembic, Typer, Loguru, pytest
+**Stack:** Python 3.12, anthropic SDK, claude-code-sdk, JIRA SDK, GitPython, SQLAlchemy/Alembic, Typer, Loguru, pytest
 
 ---
 
@@ -47,7 +48,7 @@ Before writing a single line of Python, we created the documentation and memory 
 |------|---------|
 | `CLAUDE.md` | Auto-loaded by Claude Code every session. Contains project purpose, stack, conventions, file structure, and run commands. The single most important file. |
 | `ARCHITECTURE.md` | System design, data flow diagram, state schema, MCP integration map. |
-| `AGENTS.md` | Every LangGraph node documented — tools used, Gemini prompts, state inputs/outputs, routing edges. |
+| `AGENTS.md` | Every pipeline node documented — tools used, Claude prompts, state inputs/outputs, routing logic. |
 | `TASKS.md` | Build progress tracker across 8 phases. Updated after each phase. |
 | `docs/module4.md` | Full product specification for Module 4. |
 | `.env.example` | Template for all required environment variables. |
@@ -62,7 +63,7 @@ Before writing a single line of Python, we created the documentation and memory 
 ## Phase 1 — Project Foundation
 
 ### What Was Built
-- `pyproject.toml` — all dependencies declared upfront (LangGraph, Gemini, JIRA, GitPython, SQLAlchemy, Typer, Loguru, pytest)
+- `pyproject.toml` — all dependencies declared upfront (anthropic, claude-code-sdk, JIRA, GitPython, SQLAlchemy, Typer, Loguru, pytest)
 - `config/__init__.py`, `src/__init__.py`, `src/state/__init__.py`, `src/agents/__init__.py`, `src/tools/__init__.py` — package structure
 
 ### Key Decision
@@ -97,7 +98,7 @@ settings = _SettingsProxy()
 
 **Why lazy?** Without this, `import config.settings` fails if `.env` is missing — which breaks `--help`, test imports, and CI environments that don't have secrets.
 
-**`src/state/sdlc_state.py`** — LangGraph shared state:
+**`src/state/sdlc_state.py`** — Pipeline shared state:
 ```python
 class SDLCState(TypedDict):
     epic_id: str
@@ -128,10 +129,10 @@ def initial_state(epic_id: str) -> SDLCState:
 ## Phase 3 — Tools (MCP Wrappers)
 
 ### What Was Built
-16 `@tool`-decorated LangChain functions across 4 files:
+16 plain Python functions across 4 files (no framework decorators):
 
-| File | Tools | External System |
-|------|-------|----------------|
+| File | Functions | External System |
+|------|-----------|----------------|
 | `src/tools/jira_tool.py` | `fetch_epic`, `fetch_stories`, `update_status`, `add_comment` | JIRA REST API |
 | `src/tools/git_tool.py` | `list_repo_files`, `get_current_branch`, `create_branch`, `stage_files`, `create_commit`, `push_branch` | GitPython |
 | `src/tools/filesystem_tool.py` | `read_file`, `write_file`, `list_directory`, `file_exists`, `run_command` | OS filesystem |
@@ -139,9 +140,6 @@ def initial_state(epic_id: str) -> SDLCState:
 
 ### Tool Pattern
 ```python
-from langchain_core.tools import tool
-
-@tool
 def fetch_epic(epic_id: str) -> dict:
     """Fetch a JIRA Epic by ID and return its summary and description."""
     try:
@@ -165,7 +163,7 @@ After building tools, Claude Code verified them with a dummy env:
 ```bash
 python -c "
 import os
-os.environ.update({'GEMINI_API_KEY': 'test', ...})
+os.environ.update({'ANTHROPIC_API_KEY': 'test', ...})
 from src.tools.jira_tool import fetch_epic, ...
 print('All tools imported OK')
 "
@@ -176,16 +174,16 @@ print('All tools imported OK')
 
 ---
 
-## Phase 4 — Agents (LangGraph Nodes)
+## Phase 4 — Agents (Pipeline Nodes)
 
 ### What Was Built
 6 async node functions across 5 files:
 
-| Node | File | Uses Gemini | Responsibility |
-|------|------|-------------|----------------|
+| Node | File | LLM Used | Responsibility |
+|------|------|----------|----------------|
 | `fetch_stories_node` | `jira_agent.py` | No | Fetch Epic + Stories from JIRA |
-| `validate_story_node` | `validator_agent.py` | Yes | LLM evaluates story completeness |
-| `execute_code_node` | `code_agent.py` | Yes | LLM reads files and writes code changes |
+| `validate_story_node` | `validator_agent.py` | Claude API | Evaluates story completeness |
+| `execute_code_node` | `code_agent.py` | Claude Code SDK | Sub-agent reads files and implements story |
 | `run_tests_node` | `test_agent.py` | No | Run pytest, parse results |
 | `sync_git_node` | `git_agent.py` | No | Stage, commit, push |
 | `update_jira_node` | `jira_agent.py` | No | Close ticket, add comment |
@@ -207,27 +205,41 @@ async def node_name(state: SDLCState) -> SDLCState:
 - Always set `"error": ""` on success, `"error": str(e)` on failure
 - Never mutate state in place
 
-### Gemini Integration Pattern
+### Claude API Pattern (validator_agent)
 ```python
-from langchain_google_genai import ChatGoogleGenerativeAI
-from langchain_core.messages import HumanMessage
+import anthropic
 
-def _llm():
-    return ChatGoogleGenerativeAI(
-        model=settings.gemini_model,
-        google_api_key=settings.gemini_api_key,
-        temperature=0,  # 0 for deterministic tasks (validation), 0.2 for creative (code gen)
+client = anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key)
+response = await client.messages.create(
+    model=settings.claude_model,
+    max_tokens=512,
+    system="You are a senior BA...",
+    messages=[{"role": "user", "content": prompt}],
+)
+raw = response.content[0].text.strip()
+```
+
+### Claude Code SDK Pattern (code_agent)
+```python
+from claude_code_sdk import query, ClaudeCodeOptions
+
+async for message in query(
+    prompt=story_prompt,
+    options=ClaudeCodeOptions(
+        cwd=settings.git_repo_path,
+        allowed_tools=["Read", "Write", "Edit", "Bash", "Glob", "Grep"],
+        max_turns=30,
     )
-
-response = await llm.ainvoke([HumanMessage(content=prompt)])
+):
+    # handle AssistantMessage / ResultMessage events
 ```
 
 ### Prompt Engineering Pattern
 All LLM prompts:
 1. Define the role: `"You are a senior Python developer..."`
 2. Provide structured input: story title, description, criteria
-3. Specify exact output format: `"Respond with ONLY valid JSON in this format: {...}"`
-4. Strip markdown fences from response (Gemini sometimes wraps JSON in ```json)
+3. For Claude API (validation): `"Respond with ONLY valid JSON in this format: {...}"`
+4. Strip markdown fences if present (Claude rarely wraps, but handled defensively)
 
 ```python
 raw = response.content.strip()
@@ -253,74 +265,57 @@ def _build_retry_context(state):
 ```
 
 ### Best Practice
-> Gemini is used only where reasoning is needed (2 of 6 nodes). Mechanical API calls do not need an LLM. Using LLMs for everything increases latency and cost; using them only where reasoning adds value keeps the pipeline fast and reliable.
+> Claude is used only where reasoning is needed (2 of 6 nodes). Mechanical API calls do not need an LLM. Using LLMs for everything increases latency and cost; using them only where reasoning adds value keeps the pipeline fast and reliable.
 
 ---
 
 ## Phase 5 — Graph Assembly
 
 ### What Was Built
-`src/graph.py` — wires all nodes together with conditional routing.
+`src/pipeline.py` — sequences all 6 nodes with conditional routing and retry logic.
 
-### Graph Construction Pattern
+### Pipeline Pattern
 ```python
-from langgraph.graph import StateGraph, END
+async def run_pipeline(state: SDLCState) -> SDLCState:
+    state = await fetch_stories_node(state)
+    if state["error"] or not state["current_story"]:
+        return state  # → END
 
-graph = StateGraph(SDLCState)
+    state = await validate_story_node(state)
+    if not state["validation_result"]["valid"]:
+        return state  # → END
 
-# Register nodes
-graph.add_node("fetch_stories", fetch_stories_node)
-graph.add_node("validate_story", validate_story_node)
-# ...
+    while True:
+        state = await execute_code_node(state)
+        if state["error"]:
+            return state
 
-# Entry point
-graph.set_entry_point("fetch_stories")
+        state = await run_tests_node(state)
+        if state["test_results"]["failed"] == 0:
+            break
+        if state["retry_count"] >= settings.max_code_retries:
+            return state  # → END (retries exhausted)
 
-# Linear edges
-graph.add_edge("execute_code", "run_tests")
-graph.add_edge("sync_git", "update_jira")
-graph.add_edge("update_jira", END)
-
-# Conditional edges
-graph.add_conditional_edges(
-    "run_tests",
-    route_after_tests,          # router function
-    {"sync": "sync_git", "retry": "execute_code", "end": END},
-)
-
-app = graph.compile()
+    state = await sync_git_node(state)
+    state = await update_jira_node(state)
+    return state
 ```
 
-### Router Pattern
-```python
-def route_after_tests(state: SDLCState) -> str:
-    results = state.get("test_results")
-    if not results:
-        return "end"
-    if results["failed"] == 0:
-        return "sync"
-    if state["retry_count"] < settings.max_code_retries:
-        return "retry"
-    return "end"
+### Final Pipeline Shape
 ```
-
-Routers return **string keys** that map to node names or `END`. They never raise exceptions.
-
-### Final Graph Shape
-```
-START → fetch_stories
-            ├─ (error/no stories) → END
-            └─ validate_story
-                  ├─ (invalid) → END
-                  └─ execute_code ←─────────────┐
-                        └─ run_tests            │ retry
-                              ├─ (pass) → sync_git → update_jira → END
-                              ├─ (retry available) ──────────────────┘
-                              └─ (retries exhausted) → END
+fetch_stories
+    ├─ (error/no stories) → END
+    └─ validate_story
+          ├─ (invalid) → END
+          └─ execute_code ←─────────────┐
+                └─ run_tests            │ retry
+                      ├─ (pass) → sync_git → update_jira → END
+                      ├─ (retry available) ──────────────────┘
+                      └─ (retries exhausted) → END
 ```
 
 ### Best Practice
-> Design your graph on paper before coding it. The conditional edges ARE your business logic. Each router should handle all possible state outcomes explicitly — never rely on implicit default behaviour.
+> Define routing logic explicitly in the pipeline function. Inline `if` checks on state are easier to read and test than a graph framework's edge declarations. Clear code beats clever abstractions.
 
 ---
 
@@ -347,9 +342,8 @@ def run(
     epic: str = typer.Option(..., "--epic", "-e"),
     log_level: str = typer.Option("INFO", "--log-level"),
 ):
-    graph = compile_graph()
     state = initial_state(epic_id=epic)
-    final_state = asyncio.run(graph.ainvoke(state))
+    final_state = asyncio.run(run_pipeline(state))
     _print_summary(final_state)
 ```
 
@@ -363,7 +357,7 @@ logger.add("sdlc.log", level="DEBUG", rotation="10 MB") # file
 ```
 
 ### Best Practice
-> The CLI should do three things only: configure logging, invoke the graph, print results. All business logic belongs in agents and tools. A clean CLI makes the pipeline easy to test and easy to call from other systems.
+> The CLI should do three things only: configure logging, invoke the pipeline, print results. All business logic belongs in agents and tools. A clean CLI makes the pipeline easy to test and easy to call from other systems.
 
 ---
 
@@ -375,30 +369,41 @@ logger.add("sdlc.log", level="DEBUG", rotation="10 MB") # file
 | File | Tests | Strategy |
 |------|-------|----------|
 | `tests/conftest.py` | Fixtures | Shared `sample_story`, `incomplete_story`, `base_state` fixtures; dummy env vars |
-| `tests/test_validator.py` | 6 | Mock Gemini LLM; test valid/invalid/no-story/bad-JSON/markdown-fences/exception |
-| `tests/test_jira_tool.py` | 7 | Mock JIRA client; test all 4 tools including edge cases |
-| `tests/test_git_tool.py` | 7 | Mock GitPython repo; test all 6 tools |
-| `tests/test_code_agent.py` | 5 | Mock LLM + filesystem; test file writes, migration, retry context, error cases |
-| `tests/test_graph.py` | 15 | Unit-test all 3 routers; integration-test full graph with all nodes mocked |
+| `tests/test_validator.py` | 6 | Mock `anthropic.AsyncAnthropic`; test valid/invalid/no-story/bad-JSON/markdown-fences/exception |
+| `tests/test_jira_tool.py` | 7 | Mock JIRA client; test all 4 tool functions including edge cases |
+| `tests/test_git_tool.py` | 7 | Mock GitPython repo; test all 6 tool functions |
+| `tests/test_code_agent.py` | 5 | Mock `claude_code_sdk.query` + `_detect_changed_files`; test success, error, retry context |
+| `tests/test_graph.py` | 10 | Integration-test full pipeline with all nodes mocked at `src.pipeline.*` |
 
-### Mocking Pattern for LLM Nodes
+### Mocking Pattern for Claude API (validator)
 ```python
 @pytest.mark.asyncio
 async def test_valid_story_passes(base_state):
+    block = MagicMock()
+    block.text = json.dumps({"valid": True, "reason": "ok", "missing": []})
     mock_response = MagicMock()
-    mock_response.content = json.dumps({"valid": True, "reason": "ok", "missing": []})
+    mock_response.content = [block]
 
-    with patch("src.agents.validator_agent._llm") as mock_llm_factory:
-        mock_llm = AsyncMock()
-        mock_llm.ainvoke.return_value = mock_response
-        mock_llm_factory.return_value = mock_llm
+    mock_client = AsyncMock()
+    mock_client.messages.create = AsyncMock(return_value=mock_response)
 
+    with patch("anthropic.AsyncAnthropic", return_value=mock_client):
         result = await validate_story_node(base_state)
 
     assert result["validation_result"]["valid"] is True
 ```
 
-### Integration Test Pattern (full graph)
+### Mocking Pattern for Claude Code SDK (code agent)
+```python
+async def mock_query(*args, **kwargs):
+    yield result_message  # AsyncMock of ResultMessage
+
+with patch("src.agents.code_agent.query", side_effect=mock_query), \
+     patch("src.agents.code_agent._detect_changed_files", return_value=["src/x.py"]):
+    result = await execute_code_node(state)
+```
+
+### Integration Test Pattern (full pipeline)
 ```python
 @pytest.mark.asyncio
 async def test_full_pipeline_happy_path():
@@ -406,11 +411,10 @@ async def test_full_pipeline_happy_path():
         return {**state, "stories": [story], "current_story": story, "error": ""}
     # ... mock all 6 nodes
 
-    with patch("src.graph.fetch_stories_node", mock_fetch), \
-         patch("src.graph.validate_story_node", mock_validate), \
+    with patch("src.pipeline.fetch_stories_node", mock_fetch), \
+         patch("src.pipeline.validate_story_node", mock_validate), \
          # ...
-        app = compile_graph()
-        result = await app.ainvoke(initial_state("EPIC-10"))
+        result = await run_pipeline(initial_state("EPIC-10"))
 
     assert result["jira_status"] == "Done"
 ```
@@ -419,13 +423,13 @@ async def test_full_pipeline_happy_path():
 ```python
 # Set env vars BEFORE any imports that trigger settings load
 import os
-os.environ.setdefault("GEMINI_API_KEY", "test-key")
+os.environ.setdefault("ANTHROPIC_API_KEY", "test-key")
 os.environ.setdefault("JIRA_URL", "https://test.atlassian.net")
 # ...
 ```
 
 ### Best Practice
-> Test the routers as pure functions — they take state and return a string, no mocking needed. Test nodes by mocking `_llm()` and tools. Test the graph by mocking the nodes themselves. This three-layer approach gives complete coverage without hitting any external API.
+> Test nodes by mocking the LLM client (Claude API or Claude Code SDK). Test the pipeline by mocking the nodes themselves. Tools are plain functions — test them by mocking their external clients (_client, _repo, etc.). This three-layer approach gives complete coverage without hitting any external API.
 
 ---
 
@@ -491,21 +495,22 @@ automated-sdlc/
 │   └── settings.py         ← Pydantic settings (lazy-loaded)
 ├── src/
 │   ├── __init__.py
-│   ├── graph.py            ← LangGraph assembly + routers
+│   ├── pipeline.py         ← Async pipeline runner (main orchestrator)
+│   ├── graph.py            ← Backward-compat shim wrapping pipeline.py
 │   ├── state/
 │   │   ├── __init__.py
 │   │   └── sdlc_state.py   ← SDLCState TypedDict + initial_state()
 │   ├── tools/
 │   │   ├── __init__.py
-│   │   ├── jira_tool.py    ← 4 @tool functions
-│   │   ├── git_tool.py     ← 6 @tool functions
-│   │   ├── filesystem_tool.py ← 5 @tool functions
-│   │   └── db_tool.py      ← 3 @tool functions
+│   │   ├── jira_tool.py    ← 4 plain Python functions
+│   │   ├── git_tool.py     ← 6 plain Python functions
+│   │   ├── filesystem_tool.py ← 5 plain Python functions
+│   │   └── db_tool.py      ← 3 plain Python functions
 │   └── agents/
 │       ├── __init__.py
 │       ├── jira_agent.py   ← fetch_stories_node, update_jira_node
-│       ├── validator_agent.py ← validate_story_node (Gemini)
-│       ├── code_agent.py   ← execute_code_node (Gemini)
+│       ├── validator_agent.py ← validate_story_node (Claude API)
+│       ├── code_agent.py   ← execute_code_node (Claude Code SDK)
 │       ├── test_agent.py   ← run_tests_node
 │       └── git_agent.py    ← sync_git_node
 └── tests/
