@@ -255,5 +255,87 @@ def create_story_cmd(
         raise typer.Exit(code=1)
 
 
+def _print_backlog_table(data: dict, dry_run: bool) -> None:
+    if dry_run:
+        table = Table(title=f"Backlog Preview — {data.get('project_title', '')}", show_header=True, header_style="bold cyan")
+        table.add_column("#", style="bold", justify="right")
+        table.add_column("Epic")
+        table.add_column("# Stories", justify="right")
+        for i, epic in enumerate(data.get("epics", []), 1):
+            table.add_row(str(i), epic["title"], str(len(epic.get("stories", []))))
+        console.print(table)
+    else:
+        table = Table(title=f"Backlog Created — {data.get('project_title', '')}", show_header=True, header_style="bold cyan")
+        table.add_column("Epic Key", style="bold")
+        table.add_column("Epic Title")
+        table.add_column("Story Key", style="bold")
+        table.add_column("Story Title")
+        for epic in data.get("epics", []):
+            first = True
+            for story in epic.get("stories", []):
+                table.add_row(
+                    epic["key"] if first else "",
+                    epic["title"] if first else "",
+                    story["key"],
+                    story["title"],
+                )
+                first = False
+        console.print(table)
+
+
+@app.command()
+def plan(
+    problem: str = typer.Option(..., "--problem", "-p", help="Natural language problem description"),
+    project: str = typer.Option(..., "--project", "-k", help="JIRA project key (e.g. PROJ)"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Preview backlog without creating in JIRA"),
+    log_level: str = typer.Option("INFO", "--log-level", "-l", help="Logging level"),
+):
+    """
+    Generate a JIRA backlog from a plain-English problem description using Claude.
+
+    Claude breaks the problem into Epics and User Stories, then creates them all in JIRA.
+    Use --dry-run to preview the backlog without making any JIRA changes.
+    """
+    _configure_logging(log_level)
+
+    from src.agents.planner_agent import generate_backlog, create_backlog_in_jira
+
+    console.print(Panel(
+        f"[bold cyan]AI Backlog Planner[/bold cyan]\n"
+        f"Problem: [yellow]{problem}[/yellow]  |  Project: [yellow]{project}[/yellow]  |  Dry run: [yellow]{dry_run}[/yellow]",
+        border_style="cyan"
+    ))
+
+    try:
+        backlog = asyncio.run(generate_backlog(problem, project))
+
+        if dry_run:
+            _print_backlog_table(backlog, dry_run=True)
+            epic_count = len(backlog.get("epics", []))
+            story_count = sum(len(e.get("stories", [])) for e in backlog.get("epics", []))
+            console.print(Panel(
+                f"[cyan]Dry-run complete. Would create {epic_count} epics and {story_count} stories in {project}.[/cyan]",
+                title="Preview", border_style="cyan"
+            ))
+            return
+
+        result = asyncio.run(create_backlog_in_jira(backlog, project))
+        _print_backlog_table(result, dry_run=False)
+        console.print(Panel(
+            f"[green]Created {result['epics_created']} epics and {result['stories_created']} stories in {project}.[/green]",
+            title="Success", border_style="green"
+        ))
+
+    except KeyboardInterrupt:
+        console.print("\n[yellow]Interrupted by user.[/yellow]")
+        raise typer.Exit(code=130)
+    except typer.Exit:
+        raise
+    except Exception as e:
+        logger.exception(f"plan failed: {e}")
+        console.print(f"[red]Error:[/red] {e}")
+        raise typer.Exit(code=1)
+
+
 if __name__ == "__main__":
     app()
