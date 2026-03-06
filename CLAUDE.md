@@ -31,6 +31,7 @@ automated-sdlc/
 │   ├── state/
 │   │   └── sdlc_state.py   # Shared state schema (SDLCState TypedDict)
 │   ├── agents/
+│   │   ├── planner_agent.py    # Generate backlog from problem + create in JIRA
 │   │   ├── jira_agent.py       # Fetch epics/stories, update JIRA status
 │   │   ├── validator_agent.py  # Validate story completeness via Claude API
 │   │   ├── code_agent.py       # Implement story via Claude Code SDK sub-agent
@@ -47,7 +48,11 @@ automated-sdlc/
 └── tests/
     ├── test_validator.py
     ├── test_jira_tool.py
-    └── test_git_tool.py
+    ├── test_git_tool.py
+    ├── test_code_agent.py
+    ├── test_graph.py
+    ├── test_db_tool.py
+    └── test_planner_agent.py
 ```
 
 ## Environment Variables (required in .env)
@@ -69,11 +74,20 @@ npm install -g @anthropic-ai/claude-code
 # Install Python dependencies
 pip install -e ".[dev]"
 
+# Generate a JIRA backlog from a plain-English problem (dry-run preview)
+sdlc plan --problem "Build a user auth system" --project PROJ --dry-run
+
+# Generate and create epics + stories in JIRA
+sdlc plan --problem "Build a user auth system" --project PROJ
+
 # Run the full SDLC pipeline for an Epic
 sdlc run --epic EPIC-123
 
 # Validate stories only (no code changes)
 sdlc validate --epic EPIC-123
+
+# Create a single story manually
+sdlc create-story --epic EPIC-123 --project PROJ --title "..." --description "..."
 
 # Run tests
 pytest
@@ -101,6 +115,10 @@ fetch_stories → validate_story → execute_code → run_tests → sync_git →
 ```
 
 ## Claude Usage
+- **`generate_backlog`** — uses Claude API directly (`anthropic.AsyncAnthropic`)
+  - Problem statement → structured JSON (epics + stories)
+  - `max_tokens=8192` (large output for 7 epics × 5 stories)
+  - Called by `sdlc plan` before any JIRA writes
 - **`validate_story_node`** — uses Claude API directly (`anthropic.AsyncAnthropic`)
   - Simple prompt → JSON response
   - Checks story completeness: description, acceptance criteria, scope

@@ -3,6 +3,16 @@
 ## System Overview
 
 ```
+[Plain English Problem]
+        |
+        v
++--------------------+       +------------------+
+|  AI Backlog Planner|       |   JIRA (SDK)     |
+|  (planner_agent)   | ----> |  Creates Epics + |
+|  Claude API        |       |  Stories in JIRA |
++--------------------+       +------------------+
+                                      |
+                                      v  (existing stories picked up here)
 +------------------+       +----------------------+       +------------------+
 |   JIRA (SDK)     | ----> |   Async Pipeline     | ----> |   Git (GitPython)|
 |  Epics & Stories |       |  (src/pipeline.py)   |       |  Commit + Push   |
@@ -25,6 +35,30 @@
 ```
 
 ## Data Flow
+
+### Upstream: AI Backlog Planner (`sdlc plan`)
+
+```
+0. sdlc plan --problem "..." --project PROJ
+        |
+        v
+0a. [generate_backlog]         — src/agents/planner_agent.py
+    - Claude API decomposes problem into 3–7 Epics, 2–5 Stories each
+    - Returns structured JSON: { project_title, summary, epics[] }
+    - --dry-run: print preview table and exit here
+        |
+        v (live run)
+0b. [create_backlog_in_jira]   — src/agents/planner_agent.py
+    - Calls create_epic() + create_story() from jira_tool for each item
+    - Returns counts and created keys
+        |
+        v
+   JIRA now contains epics + stories → ready for sdlc run
+```
+
+---
+
+### Downstream: SDLC Pipeline (`sdlc run`)
 
 ```
 1. CLI triggers pipeline with Epic ID
@@ -100,8 +134,9 @@
 
 ## Claude Usage Map
 
-| Node | Claude Component | Purpose |
-|------|-----------------|---------|
+| Function / Node | Claude Component | Purpose |
+|----------------|-----------------|---------|
+| `generate_backlog` | Claude API (`anthropic.AsyncAnthropic`) | Decompose problem statement → structured epics + stories JSON |
 | `validate_story` | Claude API (`anthropic.AsyncAnthropic`) | Evaluate story completeness, return structured JSON |
 | `execute_code` | Claude Code SDK (`claude_code_sdk.query`) | Agentic implementation — reads/writes/runs code in the target repo |
 | All others | — | Pure Python, no LLM needed |
@@ -112,7 +147,7 @@ Tools are plain Python functions in `src/tools/`. They are called directly by ag
 
 | Module | Functions | Used By |
 |--------|-----------|---------|
-| `jira_tool.py` | `fetch_epic`, `fetch_stories`, `update_status`, `add_comment` | jira_agent |
+| `jira_tool.py` | `fetch_epic`, `fetch_stories`, `update_status`, `add_comment`, `create_epic`, `create_story` | jira_agent, planner_agent |
 | `git_tool.py` | `get_current_branch`, `create_branch`, `stage_files`, `create_commit`, `push_branch` | git_agent |
 | `filesystem_tool.py` | `read_file`, `write_file`, `list_directory`, `file_exists`, `run_command` | test_agent; also available to Claude Code sub-agent |
 | `db_tool.py` | `get_schema_info`, `run_migration`, `execute_sql` | Claude Code sub-agent calls these when schema changes are needed |
@@ -141,12 +176,12 @@ On retry, the full test failure output is injected into the Claude Code agent's 
 ```
 src/state/       — Shared state schema (SDLCState TypedDict + sub-types)
 src/tools/       — Plain Python wrappers around JIRA, Git, filesystem, DB
-src/agents/      — Async pipeline node functions (6 nodes)
+src/agents/      — Async functions: planner_agent (new) + 6 pipeline nodes
 src/pipeline.py  — Pipeline runner: sequences nodes, handles routing + retry
 src/graph.py     — Backward-compat shim (wraps pipeline.py)
 config/          — Pydantic Settings, loaded once at startup
-main.py          — Typer CLI (sdlc run, sdlc validate commands)
-tests/           — Unit tests for tools and agents
+main.py          — Typer CLI (sdlc plan, sdlc run, sdlc validate, sdlc create-story)
+tests/           — Unit tests for tools and agents (55 tests total)
 ```
 
 ## Key Design Decisions

@@ -48,11 +48,17 @@
 - [x] Logging review
 - [x] README.md
 
+### Phase 9: AI Backlog Planner (upstream step)
+- [x] `src/agents/planner_agent.py` — `generate_backlog()` + `create_backlog_in_jira()`
+- [x] `main.py` — `plan` command + `_print_backlog_table()` helper
+- [x] `tests/test_planner_agent.py` — 7 tests (Claude API, JIRA creation, CLI dry-run)
+
 ---
 
 ## Notes
-- Build order: Phase 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8
+- Build order: Phase 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 → 9
 - Each phase depends on the previous
 - Tools (Phase 3) can be built in parallel with each other
 - Agents (Phase 4) depend on tools being complete
-- LLM used in 2 of 6 nodes: Claude API (validate_story), Claude Code SDK (execute_code)
+- LLM used in 3 places: Claude API (validate_story, generate_backlog), Claude Code SDK (execute_code)
+- Phase 9 is a standalone upstream step — does not touch the existing run/validate/create-story pipeline

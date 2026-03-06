@@ -2,8 +2,14 @@
 
 ## Overview
 
-Each node in the pipeline (`src/pipeline.py`) is an async function that receives `SDLCState`, performs its task, and returns an updated `SDLCState`. Two nodes use Claude; the rest are pure Python.
+The system has two independent entry points:
 
+**1. AI Backlog Planner** (`sdlc plan`) — upstream, standalone
+```
+problem statement → [generate_backlog] → [create_backlog_in_jira] → JIRA epics + stories created
+```
+
+**2. SDLC Pipeline** (`sdlc run`) — downstream, operates on existing JIRA stories
 ```
 fetch_stories → validate_story → execute_code → run_tests → sync_git → update_jira
                       ↓                ↓
@@ -11,6 +17,49 @@ fetch_stories → validate_story → execute_code → run_tests → sync_git →
                       ↓                ↓
                      END          execute_code
 ```
+
+Each pipeline node is an async function that receives `SDLCState`, performs its task, and returns an updated `SDLCState`. Three functions use Claude; the rest are pure Python.
+
+---
+
+---
+
+## Planner Agent: `generate_backlog` + `create_backlog_in_jira`
+**File:** `src/agents/planner_agent.py`
+**Claude Used:** Yes — **Claude API** (`anthropic.AsyncAnthropic`)
+**CLI Command:** `sdlc plan --problem "..." --project PROJ [--dry-run]`
+
+**Responsibility:**
+- Accept a plain-English problem description
+- Call Claude to decompose it into 3–7 Epics, each with 2–5 User Stories
+- Optionally create all Epics and Stories in JIRA via existing `jira_tool` functions
+
+**How Claude is used:**
+```
+anthropic.AsyncAnthropic
+  model: claude-sonnet-4-6
+  max_tokens: 8192
+  system: "Expert Agile Product Owner — return ONLY valid JSON"
+  input: problem statement + structured format instructions
+  output: { project_title, summary, epics: [{ title, description, stories: [...] }] }
+```
+
+**Story format enforced:** `"As a <user>, I want to <action> so that <benefit>"`
+
+**Tools Called:**
+- `jira_tool.create_epic(title, description, project_key)` — once per epic
+- `jira_tool.create_story(title, description, criteria, epic_key, project_key)` — once per story
+
+**Returns:**
+```python
+{
+    "epics_created": 3,
+    "stories_created": 11,
+    "epics": [{"key": "PROJ-1", "title": "...", "url": "...", "stories": [...]}]
+}
+```
+
+**Dry-run behaviour:** Claude API is always called (to generate the backlog); JIRA creation is skipped. Rich table previews epic titles and story counts.
 
 ---
 
