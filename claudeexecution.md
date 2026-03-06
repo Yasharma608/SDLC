@@ -1,0 +1,553 @@
+# Claude Code Execution Guide — Automated SDLC Module
+
+How this project was built using Claude Code, step by step.
+A practical reference for building complex agentic Python projects with Claude Code.
+
+---
+
+## What We Built
+
+An end-to-end Automated SDLC pipeline that connects:
+
+```
+JIRA (requirements) → LangGraph (orchestration) → Gemini (LLM reasoning)
+    → File System (code changes) → pytest (verification)
+    → Git (version control) → JIRA (close ticket)
+```
+
+**Stack:** Python 3.12, LangGraph, Google Gemini, JIRA SDK, GitPython, SQLAlchemy/Alembic, Typer, Loguru, pytest
+
+---
+
+## How Claude Code Was Used
+
+Claude Code acted as the **coding agent** throughout — reading files, writing code, running commands, and verifying output at every step. The human directed *what* to build; Claude Code handled *how*.
+
+### Key Claude Code Behaviours Observed
+- Reads existing files before modifying them (never overwrites blindly)
+- Runs verification commands after every phase (import checks, test runs)
+- Fixes errors immediately rather than moving on
+- Keeps memory across sessions via `.claude/memory/` files
+- Follows project conventions once they are established in `CLAUDE.md`
+
+---
+
+## Phase 0 — Before Writing Any Code
+
+### Problem
+Starting a complex project without structure leads to inconsistency across sessions. Claude Code has no memory of previous sessions by default.
+
+### Solution: Scaffold First
+
+Before writing a single line of Python, we created the documentation and memory layer.
+
+**Files created:**
+
+| File | Purpose |
+|------|---------|
+| `CLAUDE.md` | Auto-loaded by Claude Code every session. Contains project purpose, stack, conventions, file structure, and run commands. The single most important file. |
+| `ARCHITECTURE.md` | System design, data flow diagram, state schema, MCP integration map. |
+| `AGENTS.md` | Every LangGraph node documented — tools used, Gemini prompts, state inputs/outputs, routing edges. |
+| `TASKS.md` | Build progress tracker across 8 phases. Updated after each phase. |
+| `docs/module4.md` | Full product specification for Module 4. |
+| `.env.example` | Template for all required environment variables. |
+| `.claude/memory/MEMORY.md` | Cross-session memory — build status, key file paths, conventions. |
+| `.claude/memory/patterns.md` | Confirmed coding patterns (node signature, tool pattern, router pattern). |
+
+### Best Practice
+> Always scaffold documentation before code. `CLAUDE.md` is your contract with Claude Code. Every session starts by reading it. If it is not there, every session starts blind.
+
+---
+
+## Phase 1 — Project Foundation
+
+### What Was Built
+- `pyproject.toml` — all dependencies declared upfront (LangGraph, Gemini, JIRA, GitPython, SQLAlchemy, Typer, Loguru, pytest)
+- `config/__init__.py`, `src/__init__.py`, `src/state/__init__.py`, `src/agents/__init__.py`, `src/tools/__init__.py` — package structure
+
+### Key Decision
+Used `hatchling` as build backend. Required explicit configuration:
+```toml
+[tool.hatch.build.targets.wheel]
+packages = ["src", "config"]
+```
+Without this, `pip install -e .` fails silently with a metadata error.
+
+### Best Practice
+> Declare all dependencies in `pyproject.toml` before building. Install them early (`pip install -e ".[dev]"`) so import errors surface at the start, not mid-build.
+
+---
+
+## Phase 2 — State Schema & Settings
+
+### What Was Built
+
+**`config/settings.py`** — Pydantic `BaseSettings` with lazy loading:
+```python
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    return Settings()
+
+class _SettingsProxy:
+    def __getattr__(self, name):
+        return getattr(get_settings(), name)
+
+settings = _SettingsProxy()
+```
+
+**Why lazy?** Without this, `import config.settings` fails if `.env` is missing — which breaks `--help`, test imports, and CI environments that don't have secrets.
+
+**`src/state/sdlc_state.py`** — LangGraph shared state:
+```python
+class SDLCState(TypedDict):
+    epic_id: str
+    stories: list[StoryDict]
+    current_story: StoryDict | None
+    validation_result: ValidationResult | None
+    changed_files: list[str]
+    retry_count: int
+    test_results: TestResults | None
+    commit_sha: str
+    branch_name: str
+    jira_status: str
+    error: str
+    metadata: dict[str, Any]
+```
+
+With a factory function:
+```python
+def initial_state(epic_id: str) -> SDLCState:
+    return SDLCState(epic_id=epic_id, stories=[], ...)
+```
+
+### Best Practice
+> Define your state schema before writing any agents. Every node reads from and writes to this schema — it is the contract between all parts of the pipeline. Using `TypedDict` gives type safety without runtime overhead.
+
+---
+
+## Phase 3 — Tools (MCP Wrappers)
+
+### What Was Built
+16 `@tool`-decorated LangChain functions across 4 files:
+
+| File | Tools | External System |
+|------|-------|----------------|
+| `src/tools/jira_tool.py` | `fetch_epic`, `fetch_stories`, `update_status`, `add_comment` | JIRA REST API |
+| `src/tools/git_tool.py` | `list_repo_files`, `get_current_branch`, `create_branch`, `stage_files`, `create_commit`, `push_branch` | GitPython |
+| `src/tools/filesystem_tool.py` | `read_file`, `write_file`, `list_directory`, `file_exists`, `run_command` | OS filesystem |
+| `src/tools/db_tool.py` | `get_schema_info`, `run_migration`, `execute_sql` | SQLAlchemy + Alembic |
+
+### Tool Pattern
+```python
+from langchain_core.tools import tool
+
+@tool
+def fetch_epic(epic_id: str) -> dict:
+    """Fetch a JIRA Epic by ID and return its summary and description."""
+    try:
+        client = _client()
+        issue = client.issue(epic_id)
+        return {"id": issue.key, "title": issue.fields.summary, ...}
+    except Exception as e:
+        logger.error(f"fetch_epic failed for {epic_id}: {e}")
+        raise
+```
+
+### Design Rules for Tools
+1. **One responsibility per tool** — tools do one thing. Agents compose tools.
+2. **Always raise on failure** — do not swallow exceptions. Let the agent node handle errors.
+3. **Use `loguru` for all logging** — `logger.info`, `logger.error`. Never `print`.
+4. **Accept and return plain Python types** — `str`, `dict`, `list`. No custom objects.
+5. **All paths relative to `settings.git_repo_path`** — never hardcode absolute paths.
+
+### Verification Pattern
+After building tools, Claude Code verified them with a dummy env:
+```bash
+python -c "
+import os
+os.environ.update({'GEMINI_API_KEY': 'test', ...})
+from src.tools.jira_tool import fetch_epic, ...
+print('All tools imported OK')
+"
+```
+
+### Best Practice
+> Tools are the safest layer to test in isolation. Build them first, mock them in every agent test. A tool that raises on failure is better than one that returns empty results silently.
+
+---
+
+## Phase 4 — Agents (LangGraph Nodes)
+
+### What Was Built
+6 async node functions across 5 files:
+
+| Node | File | Uses Gemini | Responsibility |
+|------|------|-------------|----------------|
+| `fetch_stories_node` | `jira_agent.py` | No | Fetch Epic + Stories from JIRA |
+| `validate_story_node` | `validator_agent.py` | Yes | LLM evaluates story completeness |
+| `execute_code_node` | `code_agent.py` | Yes | LLM reads files and writes code changes |
+| `run_tests_node` | `test_agent.py` | No | Run pytest, parse results |
+| `sync_git_node` | `git_agent.py` | No | Stage, commit, push |
+| `update_jira_node` | `jira_agent.py` | No | Close ticket, add comment |
+
+### Node Pattern (all nodes follow this exactly)
+```python
+async def node_name(state: SDLCState) -> SDLCState:
+    try:
+        # do work using tools
+        return {**state, "field": updated_value, "error": ""}
+    except Exception as e:
+        logger.error(f"[node_name] Failed: {e}")
+        return {**state, "error": str(e)}
+```
+
+**Rules:**
+- Always `async def`
+- Always `{**state, ...}` — spread existing state, override only what changed
+- Always set `"error": ""` on success, `"error": str(e)` on failure
+- Never mutate state in place
+
+### Gemini Integration Pattern
+```python
+from langchain_google_genai import ChatGoogleGenerativeAI
+from langchain_core.messages import HumanMessage
+
+def _llm():
+    return ChatGoogleGenerativeAI(
+        model=settings.gemini_model,
+        google_api_key=settings.gemini_api_key,
+        temperature=0,  # 0 for deterministic tasks (validation), 0.2 for creative (code gen)
+    )
+
+response = await llm.ainvoke([HumanMessage(content=prompt)])
+```
+
+### Prompt Engineering Pattern
+All LLM prompts:
+1. Define the role: `"You are a senior Python developer..."`
+2. Provide structured input: story title, description, criteria
+3. Specify exact output format: `"Respond with ONLY valid JSON in this format: {...}"`
+4. Strip markdown fences from response (Gemini sometimes wraps JSON in ```json)
+
+```python
+raw = response.content.strip()
+if raw.startswith("```"):
+    raw = raw.split("```")[1]
+    if raw.startswith("json"):
+        raw = raw[4:]
+    raw = raw.strip()
+parsed = json.loads(raw)
+```
+
+### Retry Context Injection
+When `execute_code_node` retries after test failure, the failure context is injected into the prompt:
+```python
+def _build_retry_context(state):
+    if state["retry_count"] == 0:
+        return ""
+    return (
+        f"PREVIOUS ATTEMPT FAILED (retry {state['retry_count']}).\n"
+        f"Test errors:\n{errors}\n"
+        "Fix the issues above.\n"
+    )
+```
+
+### Best Practice
+> Gemini is used only where reasoning is needed (2 of 6 nodes). Mechanical API calls do not need an LLM. Using LLMs for everything increases latency and cost; using them only where reasoning adds value keeps the pipeline fast and reliable.
+
+---
+
+## Phase 5 — Graph Assembly
+
+### What Was Built
+`src/graph.py` — wires all nodes together with conditional routing.
+
+### Graph Construction Pattern
+```python
+from langgraph.graph import StateGraph, END
+
+graph = StateGraph(SDLCState)
+
+# Register nodes
+graph.add_node("fetch_stories", fetch_stories_node)
+graph.add_node("validate_story", validate_story_node)
+# ...
+
+# Entry point
+graph.set_entry_point("fetch_stories")
+
+# Linear edges
+graph.add_edge("execute_code", "run_tests")
+graph.add_edge("sync_git", "update_jira")
+graph.add_edge("update_jira", END)
+
+# Conditional edges
+graph.add_conditional_edges(
+    "run_tests",
+    route_after_tests,          # router function
+    {"sync": "sync_git", "retry": "execute_code", "end": END},
+)
+
+app = graph.compile()
+```
+
+### Router Pattern
+```python
+def route_after_tests(state: SDLCState) -> str:
+    results = state.get("test_results")
+    if not results:
+        return "end"
+    if results["failed"] == 0:
+        return "sync"
+    if state["retry_count"] < settings.max_code_retries:
+        return "retry"
+    return "end"
+```
+
+Routers return **string keys** that map to node names or `END`. They never raise exceptions.
+
+### Final Graph Shape
+```
+START → fetch_stories
+            ├─ (error/no stories) → END
+            └─ validate_story
+                  ├─ (invalid) → END
+                  └─ execute_code ←─────────────┐
+                        └─ run_tests            │ retry
+                              ├─ (pass) → sync_git → update_jira → END
+                              ├─ (retry available) ──────────────────┘
+                              └─ (retries exhausted) → END
+```
+
+### Best Practice
+> Design your graph on paper before coding it. The conditional edges ARE your business logic. Each router should handle all possible state outcomes explicitly — never rely on implicit default behaviour.
+
+---
+
+## Phase 6 — CLI Entry Point
+
+### What Was Built
+`main.py` — Typer CLI with two commands:
+
+```bash
+sdlc run --epic EPIC-123           # full pipeline
+sdlc validate --epic EPIC-123      # validation only (no code changes)
+```
+
+### CLI Pattern
+```python
+import typer
+from rich.console import Console
+
+app = typer.Typer()
+console = Console()
+
+@app.command()
+def run(
+    epic: str = typer.Option(..., "--epic", "-e"),
+    log_level: str = typer.Option("INFO", "--log-level"),
+):
+    graph = compile_graph()
+    state = initial_state(epic_id=epic)
+    final_state = asyncio.run(graph.ainvoke(state))
+    _print_summary(final_state)
+```
+
+### Logging Setup
+```python
+from loguru import logger
+
+logger.remove()
+logger.add(sys.stderr, level="INFO", colorize=True)     # console
+logger.add("sdlc.log", level="DEBUG", rotation="10 MB") # file
+```
+
+### Best Practice
+> The CLI should do three things only: configure logging, invoke the graph, print results. All business logic belongs in agents and tools. A clean CLI makes the pipeline easy to test and easy to call from other systems.
+
+---
+
+## Phase 7 & 8 — Tests
+
+### What Was Built
+40 tests across 5 files — all passing:
+
+| File | Tests | Strategy |
+|------|-------|----------|
+| `tests/conftest.py` | Fixtures | Shared `sample_story`, `incomplete_story`, `base_state` fixtures; dummy env vars |
+| `tests/test_validator.py` | 6 | Mock Gemini LLM; test valid/invalid/no-story/bad-JSON/markdown-fences/exception |
+| `tests/test_jira_tool.py` | 7 | Mock JIRA client; test all 4 tools including edge cases |
+| `tests/test_git_tool.py` | 7 | Mock GitPython repo; test all 6 tools |
+| `tests/test_code_agent.py` | 5 | Mock LLM + filesystem; test file writes, migration, retry context, error cases |
+| `tests/test_graph.py` | 15 | Unit-test all 3 routers; integration-test full graph with all nodes mocked |
+
+### Mocking Pattern for LLM Nodes
+```python
+@pytest.mark.asyncio
+async def test_valid_story_passes(base_state):
+    mock_response = MagicMock()
+    mock_response.content = json.dumps({"valid": True, "reason": "ok", "missing": []})
+
+    with patch("src.agents.validator_agent._llm") as mock_llm_factory:
+        mock_llm = AsyncMock()
+        mock_llm.ainvoke.return_value = mock_response
+        mock_llm_factory.return_value = mock_llm
+
+        result = await validate_story_node(base_state)
+
+    assert result["validation_result"]["valid"] is True
+```
+
+### Integration Test Pattern (full graph)
+```python
+@pytest.mark.asyncio
+async def test_full_pipeline_happy_path():
+    async def mock_fetch(state):
+        return {**state, "stories": [story], "current_story": story, "error": ""}
+    # ... mock all 6 nodes
+
+    with patch("src.graph.fetch_stories_node", mock_fetch), \
+         patch("src.graph.validate_story_node", mock_validate), \
+         # ...
+        app = compile_graph()
+        result = await app.ainvoke(initial_state("EPIC-10"))
+
+    assert result["jira_status"] == "Done"
+```
+
+### conftest.py Pattern
+```python
+# Set env vars BEFORE any imports that trigger settings load
+import os
+os.environ.setdefault("GEMINI_API_KEY", "test-key")
+os.environ.setdefault("JIRA_URL", "https://test.atlassian.net")
+# ...
+```
+
+### Best Practice
+> Test the routers as pure functions — they take state and return a string, no mocking needed. Test nodes by mocking `_llm()` and tools. Test the graph by mocking the nodes themselves. This three-layer approach gives complete coverage without hitting any external API.
+
+---
+
+## Environment Issue Encountered & Fixed
+
+### Problem
+System Python was 3.9. Project requires 3.11+. `str | None` syntax fails on 3.9.
+
+### Fix
+Used existing conda environment `agentenv` (Python 3.12):
+```bash
+conda run -n agentenv python -m pytest tests/ -v
+conda run -n agentenv pip install -e ".[dev]"
+```
+
+### Best Practice
+> Always verify the Python version at the start of a session. Add the correct Python command to `CLAUDE.md` so every future session uses the right interpreter.
+
+---
+
+## Settings Lazy Loading Issue Encountered & Fixed
+
+### Problem
+`settings = Settings()` at module level caused every import to fail if `.env` was missing — breaking `--help`, tests, and CI.
+
+### Fix
+```python
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    return Settings()
+
+class _SettingsProxy:
+    def __getattr__(self, name):
+        return getattr(get_settings(), name)
+
+settings = _SettingsProxy()
+```
+
+Settings are now only loaded when first accessed, not at import time.
+
+### Best Practice
+> Never instantiate settings at module level. Always use a lazy loader. This makes your modules importable in any environment, even without credentials.
+
+---
+
+## File Structure — Final
+
+```
+automated-sdlc/
+├── CLAUDE.md               ← Claude Code reads this every session
+├── ARCHITECTURE.md         ← System design reference
+├── AGENTS.md               ← Node-by-node specification
+├── TASKS.md                ← Build progress tracker
+├── claudeexecution.md      ← This file
+├── README.md               ← User-facing documentation
+├── pyproject.toml          ← Dependencies + build config
+├── .env.example            ← Environment variable template
+├── main.py                 ← CLI entry point (Typer)
+├── docs/
+│   └── module4.md          ← Full product specification
+├── config/
+│   ├── __init__.py
+│   └── settings.py         ← Pydantic settings (lazy-loaded)
+├── src/
+│   ├── __init__.py
+│   ├── graph.py            ← LangGraph assembly + routers
+│   ├── state/
+│   │   ├── __init__.py
+│   │   └── sdlc_state.py   ← SDLCState TypedDict + initial_state()
+│   ├── tools/
+│   │   ├── __init__.py
+│   │   ├── jira_tool.py    ← 4 @tool functions
+│   │   ├── git_tool.py     ← 6 @tool functions
+│   │   ├── filesystem_tool.py ← 5 @tool functions
+│   │   └── db_tool.py      ← 3 @tool functions
+│   └── agents/
+│       ├── __init__.py
+│       ├── jira_agent.py   ← fetch_stories_node, update_jira_node
+│       ├── validator_agent.py ← validate_story_node (Gemini)
+│       ├── code_agent.py   ← execute_code_node (Gemini)
+│       ├── test_agent.py   ← run_tests_node
+│       └── git_agent.py    ← sync_git_node
+└── tests/
+    ├── __init__.py
+    ├── conftest.py         ← Shared fixtures + env setup
+    ├── test_validator.py   ← 6 tests
+    ├── test_jira_tool.py   ← 7 tests
+    ├── test_git_tool.py    ← 7 tests
+    ├── test_code_agent.py  ← 5 tests
+    └── test_graph.py       ← 15 tests (routers + integration)
+```
+
+---
+
+## Build Order — Why This Sequence Matters
+
+```
+Docs & Memory → State Schema → Tools → Agents → Graph → CLI → Tests
+```
+
+| Step | Why this order |
+|------|---------------|
+| Docs first | Claude Code reads CLAUDE.md every session. Without it, conventions drift. |
+| State schema second | Every agent depends on SDLCState. Define the contract before the implementors. |
+| Tools before agents | Agents import tools. Tools are independently testable and have no dependencies on agents. |
+| Agents before graph | Graph imports agents. Agents must exist before they can be wired together. |
+| Graph before CLI | CLI imports and invokes the graph. |
+| Tests last | Tests mock all layers — easiest to write once the real code is stable. |
+
+---
+
+## Claude Code Best Practices — Summary
+
+| Practice | Why |
+|---------|-----|
+| Create `CLAUDE.md` before any code | Sets conventions for every future session |
+| Scaffold docs before code | Architecture clarity prevents rework |
+| Verify each phase with an import check or test run | Catches errors immediately, not 3 phases later |
+| Use `{**state, "field": value}` in every node | Immutable state updates prevent subtle bugs |
+| Keep tools thin — one job each | Tools are independently testable; agents compose them |
+| Lazy-load settings | Modules import cleanly without credentials |
+| Mock at the right layer in tests | Mock `_llm()` for node tests, mock nodes for graph tests |
+| Update `TASKS.md` after every phase | Tracks progress across sessions |
+| Save patterns to `.claude/memory/patterns.md` | Prevents inconsistency across sessions |
+| Use `loguru` not `print` | Structured, levelled, rotatable logs from day one |

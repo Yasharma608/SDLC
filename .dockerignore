@@ -1,0 +1,43 @@
+# Secrets — never bake into image
+.env
+*.env
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# Dev & test
+tests/
+.pytest_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+coverage.xml
+
+# Logs
+*.log
+sdlc.log
+
+# Docs (not needed at runtime)
+*.md
+docs/
+claudeexecution.md
+
+# IDE
+.vscode/
+.idea/
+*.swp
+
+# Git
+.git/
+.gitignore
+
+# Claude memory
+.claude/
